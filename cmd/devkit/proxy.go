@@ -215,13 +215,19 @@ func proxyFiles(cfg hostConfig, dom string, addrs []string) (compose, dynamic ma
 		"rule": "Host(`devkit." + dom + "`)", "service": "devkit", "tls": map[string]any{}}}
 	services := map[string]any{"devkit": map[string]any{
 		"loadBalancer": map[string]any{"servers": []any{map[string]any{"url": fmt.Sprintf("http://127.0.0.1:%d", cfg.Web.Port)}}}}}
+	middlewares := map[string]any{}
 	if h := cfg.Harness; h != nil && h.Host != "" && h.URL != "" {
+		// T3 needs the external HTTPS scheme for DPoP even on a WebSocket upgrade.
+		middlewares["t3-forwarded-https"] = map[string]any{
+			"headers": map[string]any{"customRequestHeaders": map[string]string{"X-Forwarded-Proto": "https"}}}
 		routers["harness"] = map[string]any{
-			"rule": "Host(`" + h.Host + "." + dom + "`)", "service": "harness", "tls": map[string]any{}}
+			"rule": "Host(`" + h.Host + "." + dom + "`)", "service": "harness", "tls": map[string]any{},
+			"middlewares": []string{"t3-forwarded-https"}}
 		services["harness"] = map[string]any{
 			"loadBalancer": map[string]any{"servers": []any{map[string]any{"url": h.URL}}}}
 	}
 	if vaultEnabled(cfg) {
+		middlewares["vault-private"] = map[string]any{"ipAllowList": map[string]any{"sourceRange": []string{"127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7"}}}
 		routers["vault"] = map[string]any{"rule": "Host(`vault.devkit." + dom + "`)", "service": "vault", "entryPoints": vaultPrivateEntrypoints(addrs), "middlewares": []string{"vault-private"}, "tls": map[string]any{"certResolver": "dns", "domains": []any{map[string]string{"main": "vault.devkit." + dom}}}}
 		services["vault"] = map[string]any{"loadBalancer": map[string]any{"servers": []any{map[string]string{"url": cfg.Secrets.Address}}}}
 	}
@@ -231,8 +237,8 @@ func proxyFiles(cfg hostConfig, dom string, addrs []string) (compose, dynamic ma
 			"resolver": "dns", "domain": map[string]any{"main": "*." + dom}}}}},
 		"http": map[string]any{"routers": routers, "services": services},
 	}
-	if vaultEnabled(cfg) {
-		dynamic["http"].(map[string]any)["middlewares"] = map[string]any{"vault-private": map[string]any{"ipAllowList": map[string]any{"sourceRange": []string{"127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7"}}}}
+	if len(middlewares) > 0 {
+		dynamic["http"].(map[string]any)["middlewares"] = middlewares
 	}
 	return compose, dynamic
 }

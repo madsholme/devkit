@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -139,6 +140,39 @@ func TestProxyFilesBindTheTailscaleIPAndRouteTheDashboardAndHarness(t *testing.T
 	}
 	if _, has := object(object(dynamic, "http"), "routers")["harness"]; has {
 		t.Error("harness routed without a harness")
+	}
+}
+
+func TestGeneratedProxyForwardsHTTPSOnlyOnTLSHarness(t *testing.T) {
+	t.Setenv("DEVKIT_CONFIG_DIR", t.TempDir())
+	cfg := proxyHost()
+	vault := defaultVaultConfig()
+	cfg.Secrets = &vault
+	compose, dynamic := proxyFiles(cfg, cfg.Domain, []string{"100.64.0.9", "192.168.1.20"})
+	if err := writeProxyFiles(compose, dynamic); err != nil {
+		t.Fatal(err)
+	}
+	generated, err := readCompose(filepath.Join(proxyDir(), "dynamic.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpConfig := object(generated, "http")
+	middlewares := object(httpConfig, "middlewares")
+	headers := object(object(middlewares, "t3-forwarded-https"), "headers")
+	if got := object(headers, "customRequestHeaders"); !reflect.DeepEqual(got, map[string]any{"X-Forwarded-Proto": "https"}) {
+		t.Errorf("harness request headers = %v", got)
+	}
+	routers := object(httpConfig, "routers")
+	harness := object(routers, "harness")
+	if object(harness, "tls") == nil || !reflect.DeepEqual(harness["middlewares"], []any{"t3-forwarded-https"}) {
+		t.Errorf("TLS harness router = %v", harness)
+	}
+	if got := object(routers, "devkit")["middlewares"]; got != nil {
+		t.Errorf("dashboard middlewares = %v", got)
+	}
+	if got := object(routers, "vault")["middlewares"]; !reflect.DeepEqual(got, []any{"vault-private"}) ||
+		object(object(middlewares, "vault-private"), "ipAllowList")["sourceRange"] == nil {
+		t.Errorf("vault private allowlist missing or replaced: %v", got)
 	}
 }
 

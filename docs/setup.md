@@ -194,6 +194,11 @@ so no public inbound port is needed, routes `devkit.<domain>` to the dashboard a
 host to the harness, and takes preview routes from Docker labels on the `devkit-proxy` network.
 The wildcard certificate does not cover the bare domain.
 
+Only the TLS harness router sets the request header `X-Forwarded-Proto: https` through
+the generated `t3-forwarded-https` middleware. Traefik normally sends `wss` on secure
+WebSocket upgrades. T3 needs `https` to reconstruct the external URL when validating
+the client's DPoP proof.
+
 The wildcard DNS record must point at the Tailscale IP (`tailscale ip -4`), not the LAN
 address. Browser DNS must resolve the public record; rebinding filters may need a domain
 exception or split DNS. Names are flat and readable: a live preview is `<project>-<branch>`
