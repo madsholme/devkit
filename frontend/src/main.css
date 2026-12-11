@@ -613,13 +613,6 @@
   .command > button {
     flex-shrink: 0;
   }
-  .history-detail {
-    max-width: 60rem;
-    margin-top: 0.3rem;
-    color: var(--muted-foreground);
-    overflow-wrap: anywhere;
-    white-space: pre-wrap;
-  }
   .detail-row > td {
     background: color-mix(in srgb, var(--muted) 20%, transparent);
   }

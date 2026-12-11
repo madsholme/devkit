@@ -18,7 +18,7 @@ import {
   DropdownMenuLabel,
 } from '@madsholme/ui/dropdown-menu'
 import { Table, TableHeader, TableHead, TableBody, TableRow, TableCell } from '@madsholme/ui/table'
-import { filters, state, act, showDetails, showLogs } from '../dashboard'
+import { diagnosticHint, filters, state, act, showDetails, showLogs } from '../dashboard'
 import { ago, home, safeURL, short, up, wordsMatch, historyVerb } from '../format'
 import StatusBadge from '../components/StatusBadge.vue'
 import CopyButton from '../components/CopyButton.vue'
@@ -143,6 +143,7 @@ function timeLeft(expires: string) {
         ]"
       />
     </div>
+    <p v-if="!state.session.signed_in" class="note px-4 pb-2">{{ diagnosticHint }}</p>
     <Table class="preview-table"
       ><TableHeader
         ><TableRow
@@ -251,6 +252,7 @@ function timeLeft(expires: string) {
                       /></div></DropdownMenuContent
                 ></DropdownMenu>
                 <Button
+                  v-if="state.session.signed_in"
                   size="sm"
                   variant="ghost"
                   @click="showLogs({ preview: preview.name }, preview.name)"
@@ -294,7 +296,7 @@ function timeLeft(expires: string) {
                   ><TableRow
                     ><TableHead>Service</TableHead><TableHead>Status</TableHead
                     ><TableHead>Ports / routes</TableHead><TableHead>Image / ID</TableHead
-                    ><TableHead>Uptime</TableHead><TableHead>Inspect</TableHead></TableRow
+                    ><TableHead>Uptime</TableHead><TableHead v-if="state.session.signed_in">Inspect</TableHead></TableRow
                   ></TableHeader
                 ><TableBody
                   ><TableRow v-for="service in preview.services" :key="service.name"
@@ -331,7 +333,7 @@ function timeLeft(expires: string) {
                       ><p class="path table-path">{{ service.image }}</p>
                       <code>{{ service.id }}</code></TableCell
                     ><TableCell data-label="Uptime">{{ ago(service.started) }}</TableCell
-                    ><TableCell
+                    ><TableCell v-if="state.session.signed_in"
                       ><div class="actions">
                         <Button
                           variant="ghost"
@@ -366,7 +368,7 @@ function timeLeft(expires: string) {
                   :class="{ 'text-destructive': !event.ok }"
                 >
                   <time>{{ ago(event.time) }} ago</time><strong>{{ historyVerb(event) }}</strong
-                  ><span>{{ event.detail }} · {{ event.by }}</span>
+                  ><span>{{ event.by }}</span>
                 </p>
                 <Button size="sm" variant="link" @click="allEvents(preview.name)"
                   >All {{ recent(preview.name).length }} events</Button

@@ -16,7 +16,6 @@ const rows = computed(() =>
         historyVerb(event),
         event.preview,
         event.worktree,
-        event.detail,
         event.by,
       ])
   )
@@ -30,7 +29,7 @@ const rows = computed(() =>
           class="pl-9"
           v-model="filters.history"
           aria-label="Filter history"
-          placeholder="Filter by preview, action or address…"
+          placeholder="Filter by preview, action or initiator…"
           @keydown.esc="filters.history = ''"
         />
       </div>
@@ -62,8 +61,7 @@ const rows = computed(() =>
               }}</time></TableCell
             ><TableCell
               ><strong>{{ historyVerb(event) }}</strong>
-              <code>{{ event.preview || home(event.worktree || '') }}</code>
-              <p v-if="event.detail" class="history-detail">{{ event.detail }}</p></TableCell
+              <code>{{ event.preview || home(event.worktree || '') }}</code></TableCell
             ><TableCell><StatusBadge :status="event.ok ? 'done' : 'failed'" /></TableCell
             ><TableCell>{{
               event.by === 'cli' ? 'CLI' : event.by === 'auto' ? 'Automatic' : event.by

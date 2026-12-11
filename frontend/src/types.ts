@@ -1,4 +1,5 @@
 export interface GitState {
+  status_unavailable?: boolean
   head: string
   changes: number
   upstream: string
@@ -131,6 +132,7 @@ export interface Host {
   disk: { type: string; size: string; reclaimable: string }[]
 }
 export interface Overview {
+  warnings?: string[]
   previews: Preview[]
   repositories: Repository[]
   host: Host
@@ -151,10 +153,9 @@ export interface HistoryEvent {
   time: string
   action: string
   ok: boolean
-  preview: string
-  worktree: string
-  detail: string
-  by: string
+  preview?: string
+  worktree?: string
+  by: 'cli' | 'dashboard' | 'auto' | 'other'
 }
 export interface Sample {
   t: number
@@ -185,7 +186,6 @@ export interface Resources {
   processes: {
     pid: number
     name: string
-    command: string
     rss: number
     user: string
     cpu: number
@@ -204,20 +204,15 @@ export interface ContainerDetails {
   restart_count: number
   user: string
   working_dir: string
-  entrypoint: string[]
-  command: string[]
   health: {
-    status: string
-    test: string[]
-    failing_streak: number
-    last_exit: number
-    last_output: string
+    status: string | null
+    failing_streak: number | null
+    last_exit: number | null
   }
   ports: Port[]
   networks: { name: string; ip: string; aliases: string[] }[]
   mounts: { destination: string; type: string; source: string; rw: boolean }[]
   env: { name: string; value: string }[]
-  labels: Record<string, string>
 }
 export interface ActionRequest {
   name?: string

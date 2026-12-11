@@ -19,7 +19,7 @@ import { Table, TableHeader, TableHead, TableBody, TableRow, TableCell } from '@
 import { state, refresh } from '../dashboard'
 import { projectInventories } from '../projects'
 import { projectLocation } from '../project-inventory'
-import { home, short, up } from '../format'
+import { home, short, up, commitSubject } from '../format'
 import CheckoutRow from '../components/CheckoutRow.vue'
 import ProjectContainers from '../components/ProjectContainers.vue'
 const ProjectDocuments = defineAsyncComponent(() => import('../components/ProjectDocuments.vue'))
@@ -144,7 +144,7 @@ const summary = computed(() =>
           }}</Badge
           ><span v-if="state.updated.projects" class="updated"
             >Updated {{ state.updated.projects }}</span
-          ><Button variant="outline" :disabled="busy" @click="refresh"
+          ><Button variant="outline" :disabled="busy" @click="refresh(true)"
             ><RefreshCw :size="15" :class="{ 'animate-spin': busy }" />Refresh</Button
           >
         </div>
@@ -368,16 +368,17 @@ const summary = computed(() =>
                   ></TableCell
                 >
                 <TableCell
-                  >{{ checkout.subject || 'No commits' }}
+                  >{{ commitSubject(checkout) }}
                   <p class="path">{{ short(checkout.head) }}</p></TableCell
                 >
                 <TableCell
-                  ><Badge v-if="checkout.changes" variant="warning"
+                  ><span v-if="checkout.status_unavailable" class="muted">Unavailable</span
+                  ><Badge v-else-if="checkout.changes" variant="warning"
                     >{{ checkout.changes }} changes</Badge
                   ><span v-else class="muted">{{
                     checkout.git ? 'Clean' : 'Not a Git checkout'
                   }}</span>
-                  <p class="note">
+                  <p v-if="!checkout.status_unavailable" class="note">
                     {{
                       checkout.upstream
                         ? `${checkout.ahead} ahead · ${checkout.behind} behind`
@@ -450,7 +451,7 @@ const summary = computed(() =>
             : 'Reading the project inventory from the host.'
         }}
       </p>
-      <Button v-if="state.projects || state.errors.projects" variant="outline" @click="refresh"
+      <Button v-if="state.projects || state.errors.projects" variant="outline" @click="refresh(true)"
         >Refresh</Button
       >
     </div>

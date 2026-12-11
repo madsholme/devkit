@@ -99,7 +99,7 @@ const metrics = computed(() => {
   <Table
     ><TableHeader
       ><TableRow
-        ><TableHead>PID / user</TableHead><TableHead>Command</TableHead><TableHead>CPU</TableHead
+        ><TableHead>PID / user</TableHead><TableHead>Process</TableHead><TableHead>CPU</TableHead
         ><TableHead>Memory</TableHead></TableRow
       ></TableHeader
     ><TableBody
@@ -108,8 +108,7 @@ const metrics = computed(() => {
           ><code>{{ process.pid }}</code>
           <p class="note">{{ process.user }}</p></TableCell
         ><TableCell
-          ><strong>{{ process.name }}</strong>
-          <p class="path table-path" :title="process.command">{{ process.command }}</p></TableCell
+          ><strong>{{ process.name }}</strong></TableCell
         ><TableCell>{{ process.cpu.toFixed(1) }}%</TableCell
         ><TableCell>{{ bytes(process.rss) }}</TableCell></TableRow
       ></TableBody

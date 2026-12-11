@@ -5,7 +5,7 @@ import { Input } from '@madsholme/ui/input'
 import { Badge } from '@madsholme/ui/badge'
 import { Table, TableHeader, TableHead, TableBody, TableRow, TableCell } from '@madsholme/ui/table'
 import { state, filters } from '../dashboard'
-import { home, wordsMatch, up } from '../format'
+import { home, wordsMatch, up, commitSubject } from '../format'
 import { projectInventories } from '../projects'
 import { projectLocation } from '../project-inventory'
 import InventoryNotice from '../components/InventoryNotice.vue'
@@ -85,7 +85,7 @@ const projects = computed(() =>
                 (item.project.main.git ? 'Detached HEAD' : 'No Git repository')
               }}</span>
             </div>
-            <p class="note">{{ item.project.main.subject || 'No commits' }}</p>
+            <p class="note">{{ commitSubject(item.project.main) }}</p>
             <Badge v-if="item.project.main.changes" variant="warning"
               >{{ item.project.main.changes }} local changes</Badge
             ></TableCell

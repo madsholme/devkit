@@ -29,6 +29,35 @@ test('six views, filters, details, safe anonymous controls and legacy hash links
   await page.getByLabel('Filter projects').fill('')
   await page.getByRole('link', { name: /^Containers \(/ }).click()
   await expect(page.getByRole('heading', { name: 'Containers', exact: true })).toBeVisible()
+  await expect(page.getByText('Sign in to view details and logs.').first()).toBeVisible()
+  await expect(page.getByRole('button', { name: /^(Details|Logs)$/ })).toHaveCount(0)
+  await page.getByRole('link', { name: /^Virtual machines \(/ }).click()
+  await page.getByText('Connections for atlas-lab', { exact: true }).click()
+  await expect(
+    page.getByText('remote-viewer spice://127.0.0.1:5931', { exact: true })
+  ).toBeVisible()
+  await page.getByRole('link', { name: /^Worktrees \(/ }).click()
+  await expect(page.getByRole('heading', { name: 'Worktrees', exact: true })).toBeVisible()
+  await page.getByRole('link', { name: /^History/ }).click()
+  await page.getByLabel('Filter history').fill('failed')
+  await expect(page.getByText('review failed', { exact: true })).toBeVisible()
+  await page.getByRole('link', { name: /^Previews \(/ }).click()
+  await page.getByRole('button', { name: 'Show containers for atlas-main' }).click()
+  await expect(page.getByRole('button', { name: /^(Details|Logs)$/ })).toHaveCount(0)
+  await page.getByLabel('Filter previews').fill('missing')
+  await expect(page.getByText('No previews found')).toBeVisible()
+  await page.reload()
+  await expect(page.getByLabel('Filter previews')).toHaveValue('missing')
+  expect(errors).toEqual([])
+})
+test('diagnostics require a password and an active session without replaying expired reads', async ({ page, context }) => {
+  await page.route('**/api/session', route => route.fulfill({ json: { signed_in: false, password_set: false } }))
+  await page.goto('/#/containers')
+  await expect(page.getByText('Set a dashboard password to enable details and logs.').first()).toBeVisible()
+  await expect(page.getByRole('button', { name: /^(Details|Logs)$/ })).toHaveCount(0)
+  await page.unroute('**/api/session')
+  await page.reload()
+  await signIn(page)
   await expect(page.getByRole('button', { name: 'Details', exact: true })).toHaveCount(3)
   await page
     .getByRole('row')
@@ -39,24 +68,16 @@ test('six views, filters, details, safe anonymous controls and legacy hash links
   await page.getByRole('dialog').getByLabel('Filter container details').fill('PGDATA')
   await expect(page.getByRole('dialog')).not.toContainText('POSTGRES_PASSWORD')
   await page.keyboard.press('Escape')
-  await page.getByRole('link', { name: /^Virtual machines \(/ }).click()
-  await page.getByText('Connections for atlas-lab', { exact: true }).click()
-  await expect(
-    page.getByText('remote-viewer spice://127.0.0.1:5931', { exact: true })
-  ).toBeVisible()
-  await page.getByRole('link', { name: /^Worktrees \(/ }).click()
-  await expect(page.getByRole('heading', { name: 'Worktrees', exact: true })).toBeVisible()
-  await page.getByRole('link', { name: /^History/ }).click()
-  await page.getByLabel('Filter history').fill('failed')
-  await expect(page.getByText('Build check failed', { exact: true })).toBeVisible()
-  await page.getByRole('link', { name: /^Previews \(/ }).click()
-  await page.getByRole('button', { name: 'Show containers for atlas-main' }).click()
-  await expect(page.getByRole('button', { name: 'Details', exact: true })).toBeVisible()
-  await page.getByLabel('Filter previews').fill('missing')
-  await expect(page.getByText('No previews found')).toBeVisible()
-  await page.reload()
-  await expect(page.getByLabel('Filter previews')).toHaveValue('missing')
-  expect(errors).toEqual([])
+  await context.clearCookies()
+  let reads = 0
+  page.on('request', request => { if (request.url().includes('/api/logs?')) reads++ })
+  await page.getByRole('button', { name: 'Logs', exact: true }).first().click()
+  await expect(page.getByRole('dialog')).toContainText('Your session expired')
+  await expect(page.locator('.log-output')).toHaveCount(0)
+  await page.getByLabel('Dashboard password').fill('demo-password')
+  await page.getByRole('dialog').getByRole('button', { name: 'Sign in', exact: true }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  expect(reads).toBe(1)
 })
 test('sign-in, cancel/confirm exact container and VM targets, preview destroy and share', async ({
   page,
@@ -150,6 +171,12 @@ test('log follow stops on close, pairing clears, system uses full sampling only 
   page,
 }) => {
   await page.goto('/#/containers')
+  const full = page.waitForRequest((r) => r.url().includes('/api/resources?full=1'))
+  await page.getByRole('button', { name: 'Open system monitor' }).click()
+  await full
+  await expect(page.getByRole('dialog')).toContainText('Host processes')
+  await page.keyboard.press('Escape')
+  await signIn(page)
   await page
     .getByRole('row')
     .filter({ hasText: 'atlas-db' })
@@ -163,12 +190,6 @@ test('log follow stops on close, pairing clears, system uses full sampling only 
   await expect(page.locator('.log-output')).toContainText('stream heartbeat')
   await page.keyboard.press('Escape')
   await expect(page.getByRole('dialog')).toHaveCount(0)
-  const full = page.waitForRequest((r) => r.url().includes('/api/resources?full=1'))
-  await page.getByRole('button', { name: 'Open system monitor' }).click()
-  await full
-  await expect(page.getByRole('dialog')).toContainText('Host processes')
-  await page.keyboard.press('Escape')
-  await signIn(page)
   await page.getByRole('button', { name: 'Pair device', exact: true }).click()
   await expect(page.getByRole('textbox', { name: 'Pairing link', exact: true })).toHaveValue(
     /synthetic-only/
@@ -181,7 +202,7 @@ test('independent failure retains data and expired actions require fresh sign-in
 }) => {
   await page.goto('/#/projects')
   await expect(page.getByRole('link', { name: 'atlas', exact: true })).toBeVisible()
-  await page.route('**/api/overview', (route) =>
+  await page.route('**/api/overview?fresh=1*', (route) =>
     route.fulfill({ status: 503, body: 'Docker unavailable' })
   )
   await page.getByRole('button', { name: 'Refresh', exact: true }).click()
@@ -334,4 +355,73 @@ test('create GitHub repository defaults private and only pushes when selected', 
  await submit()
  expect(actions[2]).toEqual({action:'project-create',name:'new-app',remote:'https://github.com/octocat/existing.git',agent_notes:''})
  expect(errors).toEqual([])
+})
+
+test('job gaps discard disconnected output and retain the terminal error', async ({ page }) => {
+  await page.goto('/#/projects')
+  await page.getByRole('link', { name: 'atlas', exact: true }).click()
+  await signIn(page)
+  const polls: string[] = []
+  await page.route('**/api/job?*', route => {
+    const since = new URL(route.request().url()).searchParams.get('since')!
+    polls.push(since)
+    return route.fulfill({ json: since === '0'
+      ? { output: 'old', next: 3, done: false, ok: false, truncated: false }
+      : { output: 'Final error', next: 2000000, done: true, ok: false, truncated: true } })
+  })
+  await page.getByRole('button', { name: 'Fetch origin', exact: true }).first().click()
+  await expect(page.locator('.log-output')).toHaveText('Final error')
+  await expect(page.getByRole('dialog')).toContainText('Earlier output was truncated')
+  await expect(page.getByRole('dialog')).toContainText('failed')
+  expect(polls).toEqual(['0', '3'])
+})
+
+test('follow shows truncation and stream end, reload reports a failed snapshot', async ({ page }) => {
+  await page.goto('/#/previews')
+  await signIn(page)
+  await page.getByRole('button', { name: 'Logs', exact: true }).first().click()
+  await expect(page.locator('.log-output')).toContainText('application connected')
+  await page.route('**/api/logs?*', route => route.fulfill(
+    route.request().url().includes('follow=1')
+      ? { body: 'old\n' + 'new\n'.repeat(4999) + 'last' }
+      : { status: 502, body: 'Could not load container logs.' }
+  ))
+  await page.getByLabel('Follow', { exact: true }).click()
+  await expect(page.getByRole('dialog')).toContainText('Stream ended')
+  await expect(page.getByRole('dialog')).toContainText('Earlier logs were truncated')
+  expect(await page.locator('.log-output').textContent()).toBe('new\n'.repeat(4999) + 'last')
+  await page.getByLabel('Follow', { exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('Could not load container logs.')
+  await expect(page.getByRole('dialog')).not.toContainText('Stream ended')
+  await expect(page.locator('.log-output')).not.toContainText('last')
+})
+
+test('manual refresh bypasses cached inventory, normal page loads keep default routes', async ({ page }) => {
+  const paths: string[] = []
+  page.on('request', request => {
+    const url = new URL(request.url())
+    if (/^\/api\/(overview|containers|projects|vms)$/.test(url.pathname))
+      paths.push(url.pathname + url.search)
+  })
+  await page.goto('/#/projects')
+  const refresh = page.getByRole('button', { name: 'Refresh', exact: true })
+  await expect(refresh).toBeEnabled()
+  const endpoints = ['/api/containers', '/api/overview', '/api/projects', '/api/vms']
+  expect([...new Set(paths)].sort()).toEqual(endpoints)
+  const batches = new Set<string>()
+  for (let click = 0; click < 2; click++) {
+    paths.length = 0
+    await refresh.click()
+    await expect(refresh).toBeEnabled()
+    const requests = paths.map(path => new URL(path, page.url()))
+    expect(requests.map(url => url.pathname).sort()).toEqual(endpoints)
+    const batch = requests[0].searchParams.get('batch')
+    expect(batch).toBeTruthy()
+    for (const url of requests) {
+      expect(url.searchParams.get('fresh')).toBe('1')
+      expect(url.searchParams.get('batch')).toBe(batch)
+    }
+    batches.add(batch!)
+  }
+  expect(batches.size).toBe(2)
 })

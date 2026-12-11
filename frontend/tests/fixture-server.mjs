@@ -279,7 +279,6 @@ const fixtures = {
         action: 'live',
         ok: true,
         preview: preview.name,
-        detail: 'Created live preview',
         by: 'dashboard',
         worktree: checkout.path,
       },
@@ -288,7 +287,6 @@ const fixtures = {
         action: 'review',
         ok: false,
         preview: 'atlas-review',
-        detail: 'Build check failed',
         by: 'cli',
         worktree: '/home/demo/Work/atlas-review',
       },
@@ -316,7 +314,7 @@ const fixtures = {
       },
     ],
     processes: [
-      { pid: 124, name: 'devkit', command: 'devkit web', rss: 67108864, user: 'demo', cpu: 0.1 },
+      { pid: 124, name: 'devkit', rss: 67108864, user: 'demo', cpu: 0.1 },
     ],
   },
   container: {
@@ -332,14 +330,10 @@ const fixtures = {
     restart_count: 0,
     user: 'postgres',
     working_dir: '/app',
-    entrypoint: ['docker-entrypoint.sh'],
-    command: ['postgres'],
     health: {
       status: 'healthy',
-      test: ['CMD', 'pg_isready'],
       failing_streak: 0,
       last_exit: 0,
-      last_output: 'accepting connections',
     },
     ports: [],
     networks: [{ name: 'atlas', ip: '172.18.0.2', aliases: ['database'] }],
@@ -347,10 +341,9 @@ const fixtures = {
       { destination: '/var/lib/postgresql/data', type: 'volume', source: 'atlas-db', rw: true },
     ],
     env: [
-      { name: 'POSTGRES_PASSWORD', value: '••••••••' },
-      { name: 'PGDATA', value: '/var/lib/postgresql/data' },
+      { name: 'POSTGRES_PASSWORD', value: '••••••' },
+      { name: 'PGDATA', value: '••••••' },
     ],
-    labels: { 'com.docker.compose.project': 'atlas' },
   },
   pair: {
     qr: [
@@ -394,7 +387,7 @@ const fixtures = {
   },
 }
 const session = (signed) => ({
-  signed_in: signed,
+  signed_in: Boolean(signed),
   password_set: true,
   pair: true,
   share: {
@@ -457,7 +450,7 @@ createServer(async (req, res) => {
       res.setHeader('Set-Cookie', 'fixture=; Max-Age=0; Path=/')
       return json({ signed_in: false })
     }
-    if (endpoint === 'action' || endpoint === 'pair') {
+    if (['action', 'pair', 'container', 'logs', 'job'].includes(endpoint)) {
       if (!req.headers.cookie?.includes('fixture=signed')) {
         res.writeHead(401)
         return res.end('Sign in first.')
@@ -467,6 +460,7 @@ createServer(async (req, res) => {
     if (endpoint === 'job')
       return json({
         title: 'Synthetic action',
+        truncated: false,
         output: 'Completed synthetic action. No host was changed.\n',
         next: 60,
         done: true,

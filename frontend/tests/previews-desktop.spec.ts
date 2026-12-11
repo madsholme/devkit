@@ -40,7 +40,8 @@ test('desktop previews wrap long health summaries and keep actions on screen', a
   }
 })
 
-test('preview names and arrows share the information panel while external open stays separate', async ({ page }) => {
+test('preview names and arrows share the information panel while external open stays separate', async ({ page, context }) => {
+  await context.addCookies([{ name: 'fixture', value: 'signed', url: 'http://127.0.0.1:4178' }])
   await page.goto('/#/previews')
   const name = page.getByRole('button', { name: 'atlas-main', exact: true })
   const arrow = page.getByRole('button', { name: 'Show containers for atlas-main' })

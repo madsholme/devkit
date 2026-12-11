@@ -1,3 +1,7 @@
+import type { GitState } from './types'
+
+export const commitSubject = (tree: GitState) =>
+  tree.status_unavailable ? 'Git status unavailable' : tree.subject || 'No commits'
 export const up = (status: string) =>
   ['healthy', 'running', 'unhealthy', 'starting'].includes(status)
 export const short = (value?: string | null) => (value || '').slice(0, 10)

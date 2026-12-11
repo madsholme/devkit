@@ -60,12 +60,18 @@ export const state = reactive({
   logTarget: {} as LogTarget,
   logTitle: '',
   logLines: [] as string[],
+  logTruncated: false,
   follow: false,
   hideHealth: true,
   streaming: false,
-  job: { id: '', title: '', output: '', status: '' },
+  job: { id: '', title: '', output: '', status: '', truncated: false },
   pairing: null as Pairing | null,
 })
+export const diagnosticHint = computed(() =>
+  state.session.password_set
+    ? 'Sign in to view details and logs.'
+    : 'Set a dashboard password to enable details and logs.'
+)
 export const currentSample = computed(() => state.resources?.history?.at(-1))
 export const confirmationInfo = computed(() => (state.action ? confirmation(state.action) : null))
 export const visibleLogs = computed(() =>
@@ -74,42 +80,90 @@ export const visibleLogs = computed(() =>
     : state.logLines
   ).join('\n')
 )
-let stream: AbortController | undefined
+let jobPoll: AbortController | undefined
+let diagnostic: AbortController | undefined
+let sessionGeneration = 0
+function viewingPrivateOutput() {
+  return state.dialog === 'details' || state.dialog === 'logs' || state.dialog === 'job'
+}
+function startDiagnostic() {
+  diagnostic?.abort()
+  diagnostic = new AbortController()
+  return diagnostic
+}
+function privateReadError(error: unknown) {
+  if (error instanceof APIError && error.status === 401) {
+    sessionGeneration++
+    state.session.signed_in = false
+  } else if (state.dialog === 'job') state.job.status = errorMessage(error)
+  else state.dialogError = errorMessage(error)
+}
+watch(
+  () => state.session.signed_in,
+  (signedIn) => {
+    if (signedIn || !viewingPrivateOutput()) return
+    if (state.session.password_set) {
+      const job = state.dialog === 'job'
+      openDialog('signin')
+      state.dialogError = job
+        ? 'Your session expired. Check the job outcome before retrying.'
+        : 'Your session expired. Sign in, then open details or logs again.'
+    } else state.dialog = ''
+  },
+  { flush: 'sync' }
+)
 let dialogGeneration = 0
 watch(
   () => state.dialog,
   (_next, previous) => {
     dialogGeneration++
     state.dialogError = ''
-    if (previous === 'logs') {
-      stream?.abort()
-      stream = undefined
+    if (previous === 'logs' || previous === 'details') {
+      diagnostic?.abort()
+      diagnostic = undefined
+      state.details = null
+      state.logTarget = {}
+      state.logTitle = ''
+      state.follow = false
       state.streaming = false
       state.logLines = []
+      state.logTruncated = false
     }
     if (previous === 'pair') state.pairing = null
-    if (previous === 'details') state.details = null
-    if (previous === 'job') state.job.id = ''
+    if (previous === 'job') {
+      jobPoll?.abort()
+      jobPoll = undefined
+      state.job.id = ''
+      state.job.output = ''
+    }
     if (_next === 'system') void loadResources()
   },
   { flush: 'sync' }
 )
 
 export async function loadSession() {
+  const generation = ++sessionGeneration
   try {
-    state.session = await request<Session>('session')
+    const session = await request<Session>('session', { signal: AbortSignal.timeout(10000) })
+    if (generation !== sessionGeneration) return
+    state.session = session
     state.errors.session = ''
   } catch (error) {
+    if (generation !== sessionGeneration) return
     state.session = { signed_in: false, password_set: false }
     state.errors.session = `Could not load sign-in status: ${errorMessage(error)}`
   }
 }
-async function loadInventory(key: 'overview' | 'projects' | 'containers' | 'vms' | 'history') {
+async function loadInventory(
+  key: 'overview' | 'projects' | 'containers' | 'vms' | 'history',
+  batch?: string
+) {
   if (state.busy[key]) return
   state.busy[key] = true
   try {
     // The independent endpoints may succeed while Docker or another provider is down.
-    const data = await request<unknown>(key, { signal: AbortSignal.timeout(20000) })
+    const path = batch ? `${key}?fresh=1&batch=${batch}` : key
+    const data = await request<unknown>(path, { signal: AbortSignal.timeout(20000) })
     if (key === 'history') state.history = (data as { events: HistoryEvent[] | null }).events || []
     else if (key === 'overview') state.overview = data as Overview
     else if (key === 'projects') state.projects = data as NonNullable<typeof state.projects>
@@ -125,13 +179,17 @@ async function loadInventory(key: 'overview' | 'projects' | 'containers' | 'vms'
     state.busy[key] = false
   }
 }
-export async function refresh() {
+export async function refresh(fresh = false) {
+  // One manual click bypasses old inventory but shares new probes across endpoints.
+  const batch = fresh
+    ? `${Date.now().toString(36)}-${Math.floor(Math.random() * 2 ** 32).toString(36)}`
+    : undefined
   await Promise.all([
-    loadInventory('overview'),
+    loadInventory('overview', batch),
     loadInventory('history'),
-    loadInventory('containers'),
-    loadInventory('vms'),
-    loadInventory('projects'),
+    loadInventory('containers', batch),
+    loadInventory('vms', batch),
+    loadInventory('projects', batch),
   ])
 }
 export async function loadResources() {
@@ -154,6 +212,7 @@ export function startPolling() {
   void refresh()
   void loadResources()
   const inventory = window.setInterval(() => {
+    if (viewingPrivateOutput()) void loadSession()
     if (
       !document.hidden &&
       !state.dialog &&
@@ -168,8 +227,7 @@ export function startPolling() {
   return () => {
     clearInterval(inventory)
     clearInterval(resources)
-    stream?.abort()
-    state.job.id = ''
+    if (viewingPrivateOutput()) state.dialog = ''
     dialogGeneration++
   }
 }
@@ -224,7 +282,7 @@ export async function runAction(action: ActionRequest) {
   try {
     const job = await post<{ id: string; title: string }>('action', action)
     openDialog('job')
-    state.job = { ...job, output: '', status: 'running' }
+    state.job = { ...job, output: '', status: 'running', truncated: false }
     void followJob(job.id)
   } catch (error) {
     if (error instanceof APIError && error.status === 401) {
@@ -238,16 +296,37 @@ export async function runAction(action: ActionRequest) {
     state.pending = false
   }
 }
+// Keep whole UTF-8 characters even when the byte budget cuts through one.
+function outputTail(text: string, limit: number) {
+  if (text.length * 3 <= limit) return text
+  const bytes = new TextEncoder().encode(text)
+  let start = bytes.length - limit
+  if (start <= 0) return text
+  while ((bytes[start] & 0xc0) === 0x80) start++
+  return new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes.subarray(start))
+}
+interface JobUpdate {
+  output: string
+  next: number
+  done: boolean
+  ok: boolean
+  truncated: boolean
+}
 async function followJob(id: string) {
+  const controller = new AbortController()
+  jobPoll?.abort()
+  jobPoll = controller
   let since = 0
-  while (state.job.id === id && state.dialog === 'job') {
+  while (!controller.signal.aborted) {
     try {
-      const job = await request<{ output: string; next: number; done: boolean; ok: boolean }>(
+      const job = await request<JobUpdate>(
         `job?id=${encodeURIComponent(id)}&since=${since}`,
-        { signal: AbortSignal.timeout(15000) }
+        { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]) }
       )
-      if (state.job.id !== id || state.dialog !== 'job') return
-      state.job.output += job.output
+      if (controller.signal.aborted) return
+      const combined = job.truncated ? job.output : state.job.output + job.output
+      state.job.output = outputTail(combined, 1 << 20)
+      state.job.truncated ||= job.truncated || state.job.output.length < combined.length
       since = job.next
       if (job.done) {
         state.job.status = job.ok ? 'done' : 'failed'
@@ -255,64 +334,86 @@ async function followJob(id: string) {
         return
       }
     } catch (error) {
-      if (state.job.id === id) state.job.status = errorMessage(error)
+      if (!controller.signal.aborted) privateReadError(error)
       return
     }
     await new Promise((resolve) => setTimeout(resolve, 700))
   }
 }
 export async function showDetails(target: LogTarget, title: string) {
+  if (!state.session.signed_in) return
   openDialog('details')
-  const generation = ++dialogGeneration
+  const controller = startDiagnostic()
   state.details = null
   state.logTitle = title
   try {
-    const data = await request<ContainerDetails>(`container?${targetQuery(target)}`)
-    if (generation === dialogGeneration) state.details = data
+    const data = await request<ContainerDetails>(`container?${targetQuery(target)}`, {
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]),
+    })
+    if (diagnostic === controller) state.details = data
   } catch (error) {
-    if (generation === dialogGeneration) state.dialogError = errorMessage(error)
+    if (diagnostic === controller) privateReadError(error)
+  } finally {
+    if (diagnostic === controller) diagnostic = undefined
   }
 }
 export function showLogs(target: LogTarget, title: string) {
+  if (!state.session.signed_in) return
   openDialog('logs')
   state.logTarget = target
   state.logTitle = title
   void loadLogs()
 }
 export async function loadLogs() {
-  stream?.abort()
-  const controller = new AbortController()
-  stream = controller
+  if (!state.session.signed_in || state.dialog !== 'logs') return
+  const controller = startDiagnostic()
   state.logLines = []
+  state.logTruncated = false
   state.dialogError = ''
   state.streaming = state.follow
   try {
     const response = await fetch(
       `/api/logs?${targetQuery(state.logTarget)}${state.follow ? '&follow=1' : ''}`,
-      { signal: controller.signal, credentials: 'same-origin' }
+      {
+        signal: state.follow
+          ? controller.signal
+          : AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]),
+        credentials: 'same-origin',
+      }
     )
-    if (!response.ok) throw new Error(await response.text())
+    if (!response.ok) throw new APIError(await response.text(), response.status)
     if (!response.body) throw new Error('Log streaming is unavailable in this browser.')
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
-    let carry = ''
+    let tail = ''
     for (;;) {
       const { value, done } = await reader.read()
-      if (stream !== controller || state.dialog !== 'logs') return
-      const text = carry + (done ? decoder.decode() : decoder.decode(value, { stream: true }))
-      const lines = text.split('\n')
-      carry = lines.pop() || ''
-      state.logLines.push(...lines)
-      if (done && carry) state.logLines.push(carry)
-      if (state.logLines.length > 5000) state.logLines.splice(0, state.logLines.length - 5000)
+      if (diagnostic !== controller || state.dialog !== 'logs') return
+      const text = tail + decoder.decode(value, { stream: !done })
+      tail = outputTail(text, 4 << 20)
+      state.logTruncated ||= tail.length < text.length
+      // Count the unfinished line too. Limit before splitting so a chunk of
+      // short lines cannot allocate a huge array or overflow the call stack.
+      let end = tail.length - (tail.endsWith('\n') ? 1 : 0)
+      for (let count = 1; count <= 5000 && end > 0; count++) {
+        end = tail.lastIndexOf('\n', end - 1)
+        if (count === 5000 && end >= 0) {
+          tail = tail.slice(end + 1)
+          state.logTruncated = true
+        }
+      }
+      const lines = tail.split('\n')
+      if (!done || !lines.at(-1)) lines.pop()
+      state.logLines = lines
       if (done) break
     }
   } catch (error) {
-    if (!controller.signal.aborted && stream === controller) state.dialogError = errorMessage(error)
+    if (diagnostic === controller) privateReadError(error)
   } finally {
-    if (stream === controller) {
+    if (diagnostic === controller) {
       state.streaming = false
-      stream = undefined
+      diagnostic = undefined
+      if (state.follow) void loadSession()
     }
   }
 }

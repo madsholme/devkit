@@ -217,6 +217,7 @@ const qrPath = computed(
       </form>
       <template v-else-if="state.dialog === 'job'"
         ><StatusBadge :status="state.job.status" />
+        <p v-if="state.job.truncated" class="note" role="status">Earlier output was truncated.</p>
         <pre ref="output" class="log-output" aria-live="off">{{
           state.job.output || 'Waiting for output…'
         }}</pre>
@@ -234,6 +235,8 @@ const qrPath = computed(
             />Hide health checks</label
           ><Button size="sm" variant="outline" @click="loadLogs">Reload</Button
           ><span v-if="state.streaming" class="note" role="status">Following live</span>
+          <span v-else-if="state.follow" class="note" role="status">Stream ended. Reload to reconnect.</span>
+          <span v-if="state.logTruncated" class="note" role="status">Earlier logs were truncated.</span>
         </div>
         <pre ref="output" class="log-output">{{
           visibleLogs || (state.streaming ? 'Waiting for output…' : 'No output')

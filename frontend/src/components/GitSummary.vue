@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { Badge } from '@madsholme/ui/badge'
-import { ago, short } from '../format'
+import { ago, short, commitSubject } from '../format'
 import type { GitState } from '../types'
 defineProps<{ tree: GitState }>()
 </script>
 <template>
-  <p class="commit-subject">{{ tree.subject || 'No commits' }}</p>
-  <div class="metadata">
+  <p class="commit-subject">{{ commitSubject(tree) }}</p>
+  <div v-if="!tree.status_unavailable" class="metadata">
     <code>{{ short(tree.head) }}</code
     ><span v-if="tree.committed">{{ ago(new Date(tree.committed * 1000).toISOString()) }} ago</span
     ><Badge v-if="tree.changes" variant="warning"

@@ -4,8 +4,6 @@ import { Input } from '@madsholme/ui/input'
 import { Table, TableBody, TableRow, TableCell } from '@madsholme/ui/table'
 import { state } from '../dashboard'
 const filter = ref('')
-const command = (parts: string[]) =>
-  (parts || []).map((part) => (/\s/.test(part) ? JSON.stringify(part) : part)).join(' ')
 const sections = computed(() => {
   const d = state.details
   if (!d) return []
@@ -24,8 +22,6 @@ const sections = computed(() => {
         ['Restarts', d.restart_count],
         ['User', d.user],
         ['Working directory', d.working_dir],
-        ['Entrypoint', command(d.entrypoint)],
-        ['Command', command(d.command)],
       ],
     },
     ...(d.health?.status
@@ -34,10 +30,8 @@ const sections = computed(() => {
             title: 'Health',
             rows: [
               ['Status', d.health.status],
-              ['Check', command(d.health.test.filter((v, i) => i || !v.startsWith('CMD')))],
               ['Failing streak', d.health.failing_streak],
               ['Last exit', d.health.last_exit],
-              ['Last output', d.health.last_output],
             ],
           },
         ]
@@ -58,7 +52,6 @@ const sections = computed(() => {
       ]),
     },
     { title: `Environment (${d.env.length})`, rows: d.env.map((e) => [e.name, e.value]) },
-    { title: `Labels (${Object.keys(d.labels).length})`, rows: Object.entries(d.labels) },
   ].map((section) => ({
     ...section,
     rows: section.rows.filter((row) =>
@@ -72,7 +65,7 @@ const sections = computed(() => {
     <Input
       v-model="filter"
       aria-label="Filter container details"
-      placeholder="Filter details, environment or labels…"
+      placeholder="Filter details or environment…"
     />
     <section v-for="section in sections" :key="section.title">
       <h3>{{ section.title }}</h3>

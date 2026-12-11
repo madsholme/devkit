@@ -19,6 +19,7 @@ test('project directory, local resource tabs and worktree drill-down preserve gl
   await worktreeNav.getByRole('link', { name: /Containers/ }).click()
   await expect(page.getByRole('row').filter({ hasText: 'atlas-search-web' })).toBeVisible()
   await expect(page.getByRole('row').filter({ hasText: 'atlas-db' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /^(Details|Logs)$/ })).toHaveCount(0)
   await worktreeNav.getByRole('link', { name: /Virtual machines/ }).click()
   await expect(page.getByText('atlas-search-lab', { exact: true })).toBeVisible()
   await expect(page.getByText('atlas-lab', { exact: true })).toHaveCount(0)
@@ -58,7 +59,7 @@ test('deep links handle removed projects and worktrees, and inventories stay ind
   const url = '/#/projects/' + encodeURIComponent('/home/demo/Work/atlas')
   await page.goto(url + '/containers')
   await expect(page.getByText('atlas-search-web', { exact: true })).toBeVisible()
-  await page.route('**/api/containers', (route) =>
+  await page.route('**/api/containers?fresh=1*', (route) =>
     route.fulfill({ status: 503, body: 'Docker unavailable' })
   )
   await page.getByRole('button', { name: 'Refresh', exact: true }).click()
@@ -161,3 +162,26 @@ for (const width of [320, 390, 768]) {
     expect(await page.locator('html').evaluate(fits)).toBe(true)
   })
 }
+
+test('unavailable Git status leaves working tree and upstream unknown and shows overview warnings', async ({ page }) => {
+  const projects = await (await page.request.get('/api/projects')).json()
+  Object.assign(projects.projects[0].main, {
+    status_unavailable: true, subject: '', head: '', upstream: '', committed: null,
+  })
+  const overview = await (await page.request.get('/api/overview')).json()
+  overview.warnings = ['Git status could not be collected.']
+  await page.route('**/api/projects', route => route.fulfill({ json: projects }))
+  await page.route('**/api/overview', route => route.fulfill({ json: overview }))
+  await page.goto('/#/projects/' + encodeURIComponent('/home/demo/Work/atlas') + '/worktrees')
+  const main = page.getByRole('row').filter({ hasText: 'Main checkout' })
+  await expect(main).toBeVisible()
+  await expect(main).not.toContainText(/Clean|No upstream|No commits/)
+  await expect(main).toContainText('Git status unavailable')
+  await expect(page.getByRole('row').filter({ hasText: 'feature/search' })).toContainText('3 changes')
+  await main.getByRole('link', { name: 'main', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Checkout information' })).toBeVisible()
+  await expect(page.locator('.checkout-row')).toContainText('Git status unavailable')
+  await expect(page.locator('.checkout-row')).not.toContainText(/No upstream|No commits/)
+  await page.goto('/#/previews')
+  await expect(page.getByText('Git status could not be collected.')).toBeVisible()
+})

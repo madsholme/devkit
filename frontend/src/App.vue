@@ -379,11 +379,15 @@ onBeforeUnmount(() => {
             >
             <span v-if="state.updated[state.tab] || state.updated.overview" class="updated"
               >Updated {{ state.updated[state.tab] || state.updated.overview }}</span
-            ><Button variant="outline" :disabled="busy" @click="refresh"
+            ><Button variant="outline" :disabled="busy" @click="refresh(true)"
               ><RefreshCw :size="15" :class="{ 'animate-spin': busy }" />Refresh</Button
             >
           </div>
         </header>
+        <InventoryNotice
+          v-if="state.tab === 'previews' || state.tab === 'worktrees'"
+          :text="state.overview?.warnings?.join(' ')"
+        />
         <InventoryNotice v-for="notice in notices" :key="notice" :text="notice" error /><RouterView
           v-slot="{ Component }"
           ><KeepAlive><component :is="Component" /></KeepAlive
