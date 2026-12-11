@@ -396,7 +396,9 @@ func controlVM(action, target string) error {
 	if t.vm.State == "paused" && action != "stop" {
 		return fail("Resume the paused VM with its existing manager first.")
 	}
-	if err := operateVM(context.Background(), t, action); err != nil {
+	actionCtx, stop := dashboardActionContext(context.Background())
+	defer stop()
+	if err := operateVM(actionCtx, t, action); err != nil {
 		return err
 	}
 	happened("vm-"+action, t.vm.ControlID, t.project+" / "+firstOf(t.selector.Name, t.selector.UUID))

@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net"
-	"os/exec"
+
 	"sort"
 	"strings"
 	"time"
@@ -16,12 +16,7 @@ var hostContainers = func(ctx context.Context) ([]container, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	run := func(args ...string) (string, error) {
-		cmd := exec.CommandContext(ctx, "docker", args...)
-		cmd.WaitDelay = 100 * time.Millisecond
-		var out vmOutput
-		cmd.Stdout = &out
-		err := cmd.Run()
-		return out.String(), err
+		return dashboardCommand(ctx, dashboardBatchLimit, append([]string{"docker"}, args...)...)
 	}
 	out, err := run("ps", "-aq", "--no-trunc")
 	if err != nil {
@@ -42,6 +37,14 @@ var hostContainers = func(ctx context.Context) ([]container, error) {
 		var batch []container
 		if err = json.Unmarshal([]byte(out), &batch); err != nil {
 			return nil, err
+		}
+		if len(batch) != n {
+			return nil, fail("Incomplete Docker inventory.")
+		}
+		for i, c := range batch {
+			if c.ID != ids[i] || !fullContainerID.MatchString(c.ID) {
+				return nil, fail("Unexpected Docker identity.")
+			}
 		}
 		result = append(result, batch...)
 		ids = ids[n:]
@@ -69,18 +72,28 @@ type containersData struct {
 	Containers []containerRow `json:"containers"`
 }
 
-func containersOverview(ctx context.Context) (containersData, error) {
-	data := containersData{Containers: []containerRow{}}
-	rows, err := hostContainers(ctx)
+func (d *dashboardReads) containers(ctx context.Context) (containersData, error) {
+	rows, err := d.host(ctx)
 	if err != nil {
-		return data, fail("Could not read Docker containers. Check Docker access on the host (maximum 512 containers), then refresh.")
+		return containersData{}, err
 	}
-	owners, registrationErr := existingContainerProjects(rows)
-	if registrationErr != nil {
-		data.Warnings = append(data.Warnings, registrationErr.Error())
+	return d.containerRows(ctx, rows), ctx.Err()
+}
+
+func (d *dashboardReads) containerRows(ctx context.Context, rows []container) containersData {
+	var data containersData
+	owners, err := existingContainerProjectsWith(rows, func(root string) ([]worktree, error) {
+		common, err := d.common(ctx, root)
+		if err != nil {
+			return nil, err
+		}
+		return d.trees(ctx, common)
+	})
+	if err != nil {
+		data.Warnings = append(data.Warnings, err.Error())
 	}
 	data.Containers = projectContainerRows(rows, owners)
-	return data, nil
+	return data
 }
 
 func projectContainerRows(rows []container, owners map[string]containerProject) []containerRow {

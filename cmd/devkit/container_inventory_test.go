@@ -52,7 +52,7 @@ func TestContainerInventoryAllowlistAndStoppedState(t *testing.T) {
 
 func TestContainerInventoryDockerFailure(t *testing.T) {
 	swap(t, &hostContainers, func(context.Context) ([]container, error) { return nil, errors.New("secret-bearing diagnostics") })
-	_, err := containersOverview(context.Background())
+	_, err := newDashboardReads().containers(context.Background())
 	if err == nil || strings.Contains(err.Error(), "secret-bearing") {
 		t.Fatalf("wrong error: %v", err)
 	}
@@ -64,7 +64,7 @@ func TestContainerInventoryPausedAndIPv6Ports(t *testing.T) {
 		t.Fatal(err)
 	}
 	swap(t, &hostContainers, func(context.Context) ([]container, error) { return []container{c}, nil })
-	d, err := containersOverview(context.Background())
+	d, err := newDashboardReads().containers(context.Background())
 	if err != nil || d.Containers[0].Status != "paused" || d.Containers[0].Ports[0] != "[::1]:8080 → 80/tcp" {
 		t.Fatalf("wrong paused inventory: %+v %v", d, err)
 	}

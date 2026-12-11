@@ -120,11 +120,11 @@ func controlContainer(action, target string) error {
 	return nil
 }
 
-func planContainerStop(req actionRequest) (plannedAction, error) {
+func planContainerStop(ctx context.Context, req actionRequest) (plannedAction, error) {
 	if !fullContainerID.MatchString(req.Container) || req.Confirm != req.Container {
 		return plannedAction{}, fail("Confirm turning off this exact container ID.")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	c, err := resolveStopContainer(ctx, req.Container)
 	if err != nil {
@@ -159,11 +159,11 @@ var containerStartRun = func(ctx context.Context, args []string) error {
 	return nil
 }
 
-func planContainerStart(req actionRequest) (plannedAction, error) {
+func planContainerStart(ctx context.Context, req actionRequest) (plannedAction, error) {
 	if !fullContainerID.MatchString(req.Container) {
 		return plannedAction{}, fail("Use an exact registered container ID.")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	c, err := resolveStartContainer(ctx, req.Container)
 	if err != nil {

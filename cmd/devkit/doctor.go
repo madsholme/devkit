@@ -335,13 +335,13 @@ func shareChecks() []check {
 	if _, err := cf.zoneID(cfg.Domain); err != nil {
 		return []check{bad("share", "token from %s cannot reach %s: %v", cfg.Token, cfg.Domain, err)}
 	}
-	tunnels, err := cf.listTunnels(tunnelPrefix())
+	owner, err := cf.loadShareOwner(false)
 	if err != nil {
-		return []check{bad("share", "token from %s cannot list tunnels in account %s; it needs Account / Cloudflare Tunnel / Edit: %v", cfg.Token, cfg.AccountID, err)}
+		return []check{bad("share", "%v", err)}
 	}
-	records, err := shareRecords(cf)
+	tunnels, records, err := shareInventory(cf, owner)
 	if err != nil {
-		return []check{bad("share", "token from %s cannot read DNS records of %s; it needs Zone / DNS / Edit: %v", cfg.Token, cfg.Domain, err)}
+		return []check{bad("share", "%v", err)}
 	}
 	containers, err := dockerContainers()
 	if err != nil {
@@ -359,6 +359,9 @@ func shareChecks() []check {
 			continue
 		}
 		shares = append(shares, s)
+		if s.Owner != "" && s.Owner != owner.ID {
+			checks = append(checks, warn("share", "The local connector for %s does not match the saved share owner. Check shares/owner.json before remote cleanup.", s.Preview))
+		}
 		name := strings.TrimPrefix(c.Name, "/")
 		switch state := containerStatus(c.State); {
 		case state != "running" && state != "healthy":
@@ -372,14 +375,17 @@ func shareChecks() []check {
 			checks = append(checks, warn("share", "%s expired at %s but is still public; devkit-web ends shares when they expire: devkit unshare --expired", s.URL, localTime(s.Expires)))
 		}
 	}
-	lostTunnels, lostRecords := leftovers(tunnels, records, shares, 10*time.Minute)
-	if len(lostTunnels)+len(lostRecords) > 0 {
+	lost, err := leftovers(owner, cfg.Domain, tunnels, records, shares, 10*time.Minute)
+	if err != nil {
+		checks = append(checks, warn("share", "%v", err))
+	}
+	if len(lost) > 0 {
 		var names []string
-		for _, t := range lostTunnels {
-			names = append(names, "tunnel "+t.Name)
-		}
-		for _, r := range lostRecords {
-			names = append(names, "DNS record "+r.Name)
+		for _, s := range lost {
+			names = append(names, "tunnel "+owner.prefix()+s.Preview)
+			if s.DNS != "" {
+				names = append(names, "DNS record "+s.Host)
+			}
 		}
 		checks = append(checks, warn("share", "leftovers of this machine in Cloudflare (%s): devkit unshare --expired removes them", strings.Join(names, ", ")))
 	}

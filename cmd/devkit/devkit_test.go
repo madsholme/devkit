@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -386,17 +387,18 @@ func TestNoArgumentResolvesCurrentWorktree(t *testing.T) {
 }
 
 func TestGCOnlyRemovesPreviewsOfRemovedWorktrees(t *testing.T) {
-	common := t.TempDir()
+	r := newGitRepo(t)
+	common := r.common
+	gone := filepath.Join(r.temp, "gone")
 	saved := map[string]map[string]string{
-		"demo-kept-live-1":   {"devkit.mode": "live", "devkit.worktree": "/wt/kept"},
-		"demo-gone-live-2":   {"devkit.mode": "live", "devkit.worktree": "/wt/gone"},
-		"demo-gone-review-3": {"devkit.mode": "review", "devkit.worktree": "/wt/gone"},
+		"demo-kept-live-1":   {"devkit.mode": "live", "devkit.worktree": r.root},
+		"demo-gone-live-2":   {"devkit.mode": "live", "devkit.worktree": gone},
+		"demo-gone-review-3": {"devkit.mode": "review", "devkit.worktree": gone},
 		"demo-old-live-4":    {"devkit.mode": "live", "devkit.branch": "deleted"},
 		"demo-old-review-5":  {"devkit.mode": "review"},
 	}
-	swap(t, &repository, func() (string, string, error) { return common, common, nil })
+	swap(t, &repository, func() (string, string, error) { return r.root, common, nil })
 	swap(t, &savedPreviews, func(string) (map[string]map[string]string, error) { return saved, nil })
-	swap(t, &worktreesOf, func(string) ([]worktree, error) { return []worktree{{"/wt/kept", "kept"}}, nil })
 	swap(t, &assertOwner, noOwnerCheck)
 	swap(t, &unshareIfShared, func(string) error { return nil })
 	swap[io.Writer](t, &stdout, &bytes.Buffer{})
@@ -461,9 +463,9 @@ func webContainer(service string, running bool, health string, web bool) contain
 }
 
 func TestStoppedPreviewReportsStateNotStaleHealth(t *testing.T) {
-	swap(t, &dockerContainers, withContainers(webContainer("web", false, "unhealthy", true), webContainer("db", true, "healthy", false)))
-	swap(t, &hostFactsFn, func() (any, error) { return map[string]any{}, nil })
-	data, err := overview()
+	swap(t, &hostContainers, withDashboardContainers(webContainer("web", false, "unhealthy", true), webContainer("db", true, "healthy", false)))
+	swap(t, &hostFactsFn, func(context.Context, []container) (any, error) { return map[string]any{}, nil })
+	data, err := newDashboardReads().overview(context.Background())
 	if err != nil || len(data.Previews) != 1 {
 		t.Fatalf("overview: %v %v", data, err)
 	}
@@ -499,38 +501,50 @@ func TestPortsMarkTheTraefikRoutedPort(t *testing.T) {
 }
 
 func TestDetailsMaskSecretLookingEnvValues(t *testing.T) {
-	inspectOutput := `[{"Id": "abc", "Name": "/x-db-1", "Image": "sha256:1", "Created": "t", "RestartCount": 0,
-		"State": {"Status": "running"}, "HostConfig": {}, "Mounts": [], "NetworkSettings": {"Networks": {}},
-		"Config": {"Image": "postgres:15", "Labels": {}, "Env": [
-			"POSTGRES_PASSWORD=hunter2", "API_TOKEN=t", "DB_HOST=db", "EMPTY_SECRET="]}}]`
-	swap(t, &previewContainer, func(string, *string) (string, error) { return "abc", nil })
-	swap(t, &runCommand, func([]string, runOpts) (string, error) { return inspectOutput, nil })
-	db := "db"
-	details, err := containerDetails("x", &db)
-	if err != nil {
+	var c container
+	if err := json.Unmarshal([]byte(`{"Id":"abc","Name":"/x-db-1",
+		"State":{"Status":"running","Health":{"Status":"healthy","FailingStreak":2,"Log":[{"ExitCode":7,"Output":"sensitive-output"}]}},
+		"Config":{"Image":"postgres:15","Labels":{"other":"sensitive-label"},"Healthcheck":{"Test":["sensitive-check"]},
+			"Cmd":["sensitive-command"],"Entrypoint":["sensitive-entrypoint"],
+			"Env":["POSTGRES_PASSWORD=hunter2","API_TOKEN=t","DB_HOST=db","EMPTY_SECRET=","TZ=Europe/Copenhagen","MODE=test","OTHER=sensitive-extra"]}}`), &c); err != nil {
 		t.Fatal(err)
+	}
+	details := containerDetailsView(c)
+	body, err := json.Marshal(details)
+	if err != nil || strings.Contains(string(body), "sensitive-") {
+		t.Fatal("unsafe container details", err)
+	}
+	health := details["health"].(map[string]any)
+	if health["status"] != "healthy" || health["failing_streak"] != 2 || health["last_exit"] != 7 {
+		t.Fatal("missing diagnostic health counters")
 	}
 	got := map[string]string{}
 	for _, e := range details["env"].([]envVar) {
 		got[e.Name] = e.Value
 	}
-	want := map[string]string{"POSTGRES_PASSWORD": "••••••", "API_TOKEN": "••••••", "DB_HOST": "db", "EMPTY_SECRET": ""}
+	want := map[string]string{"POSTGRES_PASSWORD": "••••••", "API_TOKEN": "••••••", "DB_HOST": "db", "EMPTY_SECRET": "", "MODE": "test", "TZ": "Europe/Copenhagen", "OTHER": "••••••"}
 	for k, v := range want {
 		if got[k] != v {
 			t.Errorf("%s = %q, want %q", k, got[k], v)
+		}
+	}
+	for _, item := range []string{"DB_HOST=https://user:pass@db", "TZ=//sensitive-url", "MODE=secret@db", "MODE=two words", "DB_HOST=db/path"} {
+		c.Config.Env = []string{item}
+		if containerDetailsView(c)["env"].([]envVar)[0].Value != "••••••" {
+			t.Errorf("unmasked non-simple value for %s", item)
 		}
 	}
 }
 
 func TestLogsRejectAnythingButAPreviewID(t *testing.T) {
 	for _, name := range []string{"", "../etc", "a b", "x;rm"} {
-		if _, err := previewLogs(name, nil); err == nil {
+		if _, err := previewContainer(t.Context(), name, nil); err == nil {
 			t.Errorf("accepted preview %q", name)
 		}
 	}
 	for _, svc := range []string{"", "../db", "db;rm", "-f"} {
 		s := svc
-		if _, err := previewContainer("demo-live-1", &s); err == nil {
+		if _, err := previewContainer(t.Context(), "demo-live-1", &s); err == nil {
 			t.Errorf("accepted service %q", svc)
 		}
 	}
@@ -667,13 +681,20 @@ func TestWorktreesSkipRemovedDirectories(t *testing.T) {
 
 func TestWorktreeStateReportsHeadChangesAndLastCommit(t *testing.T) {
 	r := newGitRepo(t)
-	state := worktreeState(r.root)
+	state, err := readWorktreeState(context.Background(), r.root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if state.Head != r.commit || state.Changes != 0 || state.Upstream != "" || state.Subject != "sample" || state.Committed == nil {
 		t.Errorf("state %+v", state)
 	}
 	os.WriteFile(filepath.Join(r.root, "message.txt"), []byte("edited"), 0o644)
 	os.WriteFile(filepath.Join(r.root, "new.txt"), []byte("untracked"), 0o644)
-	if n := worktreeState(r.root).Changes; n != 2 {
+	state, err = readWorktreeState(context.Background(), r.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := state.Changes; n != 2 {
 		t.Errorf("changes %d", n)
 	}
 }
@@ -683,13 +704,13 @@ func TestCommitsBetweenCountsNewCommits(t *testing.T) {
 	r.git("commit", "--allow-empty", "-m", "one")
 	r.git("commit", "--allow-empty", "-m", "two")
 	head := r.git("rev-parse", "HEAD")
-	if n := commitsBetween(r.root, r.commit, head); n == nil || *n != 2 {
+	if n := commitsBetween(context.Background(), r.root, r.commit, head); n == nil || *n != 2 {
 		t.Errorf("between = %v", n)
 	}
-	if n := commitsBetween(r.root, head, head); n == nil || *n != 0 {
+	if n := commitsBetween(context.Background(), r.root, head, head); n == nil || *n != 0 {
 		t.Errorf("same = %v", n)
 	}
-	if n := commitsBetween(r.root, "", head); n != nil {
+	if n := commitsBetween(context.Background(), r.root, "", head); n != nil {
 		t.Errorf("unknown = %v", *n)
 	}
 }

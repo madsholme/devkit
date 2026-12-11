@@ -192,17 +192,13 @@ func allocateMediaPorts(ip string, ports []mediaPort, used map[int]bool) (map[st
 	return allocated, nil
 }
 
-func writeMediaJSON(path string, value any) error {
-	data, err := json.MarshalIndent(value, "", "  ")
-	if err != nil {
-		return err
-	}
+func writePreviewFile(path string, data []byte) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".media-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	_, writeErr := f.Write(append(data, '\n'))
+	_, writeErr := f.Write(data)
 	closeErr := f.Close()
 	if writeErr != nil {
 		return writeErr
@@ -221,7 +217,7 @@ func savePreviewCompose(root string, cfg projectConfig, mode string, env []strin
 		if err != nil {
 			return nil, err
 		}
-		return resolved, writeCompose(path, resolved)
+		return resolved, publishPreviewCompose(path, resolved, metadata, nil)
 	}
 	if err := validateMediaPorts(cfg.MediaPorts); err != nil {
 		return nil, err
@@ -261,15 +257,8 @@ func savePreviewCompose(root string, cfg projectConfig, mode string, env []strin
 	if err != nil {
 		return nil, err
 	}
-	leasePath := mediaLeasePath(path)
-	if err := writeMediaJSON(leasePath, mediaLease{resolve(path), ip, allocated}); err != nil {
-		return nil, err
-	}
-	if err := writeMediaJSON(path, resolved); err != nil {
-		os.Remove(leasePath)
-		return nil, err
-	}
-	return resolved, nil
+	lease := mediaLease{resolve(path), ip, allocated}
+	return resolved, publishPreviewCompose(path, resolved, metadata, &lease)
 }
 
 func releaseMediaPorts(path string) error {

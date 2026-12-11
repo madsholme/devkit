@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"syscall"
 	"time"
@@ -34,18 +36,21 @@ func historyReport(preview string, limit int) operationReport {
 	if err != nil {
 		r.unavailable("history.read", "history", "History is unavailable.")
 	}
-	for i := len(events) - 1; i >= 0; i-- {
-		e := events[i]
-		by := e.By
-		switch by {
-		case "cli", "dashboard", "auto":
-		default:
-			by = "other"
-		}
-		rows = append(rows, historyEventView{e.Time.UTC(), e.Action, e.Preview, e.Worktree, by, e.OK})
-	}
+	rows = dashboardHistory(events)
+	slices.Reverse(rows) // CLI shows oldest first.
 	r.Data = map[string]any{"events": rows}
 	return r
+}
+
+// dashboardHistory preserves readHistory's newest-first order and never exposes
+// free-form detail, including from historical records written before redaction.
+func dashboardHistory(events []event) []historyEventView {
+	rows := make([]historyEventView, 0, len(events))
+	for _, e := range events {
+		e = historyMetadata(e)
+		rows = append(rows, historyEventView{e.Time.UTC(), e.Action, e.Preview, e.Worktree, e.By, e.OK})
+	}
+	return rows
 }
 
 type operationalShareView struct {
@@ -110,6 +115,7 @@ type gcPlan struct {
 	Root, Common string
 	Targets      []gcTarget
 	silent       bool
+	labels       map[string]map[string]string
 }
 type gcResult struct {
 	Apply   bool       `json:"apply"`
@@ -118,29 +124,25 @@ type gcResult struct {
 }
 
 func planGC(root, common string) (gcPlan, error) {
-	plan := gcPlan{Root: root, Common: common, Targets: []gcTarget{}}
-	trees, err := worktreesOf(root)
-	if err != nil {
-		return plan, err
-	}
+	plan := gcPlan{Root: root, Common: common, Targets: []gcTarget{}, labels: map[string]map[string]string{}}
+	inventory, inventoryErr := gcEvidence(root, common)
 	saved, err := savedPreviews(common)
 	if err != nil {
 		return plan, err
 	}
 	for _, name := range sortedKeys(saved) {
 		labels := saved[name]
-		path, exists, known := sourceWorktree(labels, trees)
+		path, state := gcSourceState(labels, inventory)
 		target := gcTarget{ID: name, Mode: firstOf(labels["devkit.mode"], "?"), Source: path, Outcome: "planned"}
-		if !known {
+		if state != sourceRemoved {
 			target.Outcome = "kept"
-			target.Reason = "source_unknown"
-		} else if exists {
-			target.Outcome = "kept"
-			target.Reason = "source_present"
+			target.Reason = state
+		} else {
+			plan.labels[name] = previewSourceLabels(labels)
 		}
 		plan.Targets = append(plan.Targets, target)
 	}
-	return plan, nil
+	return plan, inventoryErr
 }
 
 // Silent profiles change output plumbing only; mutation/locking code is shared.
@@ -169,6 +171,28 @@ var gcSilentUnshare = func(id string) error {
 	return unshareCleanupWith(id, io.Discard, func(container string) error { return gcQuietCommand("docker", "rm", "-f", container) })
 }
 
+// Caller holds the preview lock. Git and Docker are independent of that
+// lock, so repeat this after a potentially slow share revocation.
+func (plan gcPlan) validateTarget(target gcTarget) error {
+	if err := assertOwner(target.ID, plan.Common); err != nil {
+		return err
+	}
+	saved, err := savedPreviews(plan.Common)
+	if err != nil {
+		return err
+	}
+	inventory, err := gcEvidence(plan.Root, plan.Common)
+	if err != nil {
+		return err
+	}
+	labels := saved[target.ID]
+	source, state := gcSourceState(labels, inventory)
+	if state != sourceRemoved || source != target.Source || !maps.Equal(previewSourceLabels(labels), plan.labels[target.ID]) {
+		return fail("GC target changed after planning; inspect a fresh dry run.")
+	}
+	return nil
+}
+
 func applyGC(plan gcPlan) (gcResult, error) {
 	result := gcResult{Apply: true, Targets: append([]gcTarget{}, plan.Targets...), Deletes: []string{"containers", "networks", "disposable_named_volumes", "run_directory"}}
 	for i := range result.Targets {
@@ -190,19 +214,7 @@ func applyGC(plan gcPlan) (gcResult, error) {
 			if err := previewRecoveryGuard(target.ID, "destroy"); err != nil {
 				return err
 			}
-			saved, err := savedPreviews(plan.Common)
-			if err != nil {
-				return err
-			}
-			trees, err := worktreesOf(plan.Root)
-			if err != nil {
-				return err
-			}
-			source, exists, known := sourceWorktree(saved[target.ID], trees)
-			if !known || exists || source != target.Source {
-				return fail("GC target changed after planning; inspect a fresh dry run.")
-			}
-			if err := assertOwner(target.ID, plan.Common); err != nil {
+			if err := plan.validateTarget(*target); err != nil {
 				return err
 			}
 			unshare, destroy := unshareIfShared, destroyPreview
@@ -210,6 +222,11 @@ func applyGC(plan gcPlan) (gcResult, error) {
 				unshare, destroy = gcSilentUnshare, gcSilentDestroy
 			}
 			if err := unshare(target.ID); err != nil {
+				if _, remoteOnly := err.(remoteShareFailure); !remoteOnly {
+					target.Warnings = append(target.Warnings, "Local share cleanup failed. Preview retained.")
+					failed("unshare", target.ID, err)
+					return err
+				}
 				target.Warnings = append(target.Warnings, "Share cleanup failed; external resources may remain.")
 				if plan.silent {
 					failed("unshare", target.ID, fail("Share cleanup failed; external resources may remain."))
@@ -217,6 +234,9 @@ func applyGC(plan gcPlan) (gcResult, error) {
 					fmt.Fprintf(os.Stderr, "devkit: %v\n", err)
 					failed("unshare", target.ID, err)
 				}
+			}
+			if err := plan.validateTarget(*target); err != nil {
+				return err
 			}
 			if err := destroy(filepath.Join(runDir(plan.Common, target.ID), "compose.json")); err != nil {
 				return err
@@ -238,12 +258,9 @@ func gc(apply bool) error {
 		return err
 	}
 	plan, err := planGC(root, common)
-	if err != nil {
-		return err
-	}
 	unknown, candidates := []gcTarget{}, []gcTarget{}
 	for _, t := range plan.Targets {
-		if t.Reason == "source_unknown" {
+		if t.Reason == sourceUnknown {
 			unknown = append(unknown, t)
 		}
 		if t.Outcome == "planned" {
@@ -251,10 +268,13 @@ func gc(apply bool) error {
 		}
 	}
 	if len(unknown) > 0 {
-		fmt.Fprintln(stdout, "Kept (source worktree not recorded; destroy explicitly if unneeded):")
+		fmt.Fprintln(stdout, "Kept (cannot confirm source worktree removal; inspect before destroying):")
 		for _, t := range unknown {
 			fmt.Fprintf(stdout, "  %s\n", t.ID)
 		}
+	}
+	if err != nil {
+		return err
 	}
 	if len(candidates) == 0 {
 		fmt.Fprintln(stdout, "No previews with a removed worktree.")
@@ -306,10 +326,9 @@ func gcCLI(args []string) (int, error) {
 		if apply {
 			noted("gc", "", fail("Cleanup selection is unavailable."))
 		}
-		return r.write(true)
 	}
-	result := gcResult{Apply: false, Targets: plan.Targets, Deletes: []string{"containers", "networks", "disposable_named_volumes", "run_directory"}}
-	if apply {
+	result := gcResult{Apply: apply, Targets: plan.Targets, Deletes: []string{"containers", "networks", "disposable_named_volumes", "run_directory"}}
+	if apply && err == nil {
 		plan.silent = true
 		result, err = applyGC(plan)
 		if err != nil {
@@ -318,8 +337,8 @@ func gcCLI(args []string) (int, error) {
 		}
 	}
 	for _, t := range result.Targets {
-		if t.Reason == "source_unknown" {
-			r.add("gc.source", "warn", t.ID, "Unknown source identity is kept.")
+		if t.Reason == sourceUnknown {
+			r.add("gc.source", "warn", t.ID, "Cannot confirm source worktree removal. Preview kept.")
 		}
 		for _, warning := range t.Warnings {
 			r.add("gc.share", "warn", t.ID, warning)

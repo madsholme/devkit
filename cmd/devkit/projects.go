@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -67,17 +68,11 @@ type projectsData struct {
 
 // checkoutProject exposes capabilities, never recipe commands or arbitrary config.
 func checkoutProject(tree worktree, containers []container) projectCheckout {
-	return checkoutProjectWith(tree, containers, true)
-}
 
-func checkoutProjectWith(tree worktree, containers []container, inspectGit bool) projectCheckout {
 	row := projectCheckout{Path: tree.Path, Branch: tree.Branch, Previews: []projectPreview{}}
 	if _, err := os.Stat(filepath.Join(tree.Path, ".git")); err == nil {
 		row.Git = true
-		if inspectGit {
-			row.worktreeInfo = worktreeState(tree.Path)
-			row.GitControls = checkoutGitControls(tree.Path)
-		}
+
 	}
 	cfg, err := loadConfig(tree.Path)
 	switch {
@@ -120,7 +115,7 @@ func checkoutProjectWith(tree worktree, containers []container, inspectGit bool)
 
 // projectsOverview keeps the catalog available when Docker is down. VM metadata
 // continues to come from the independent cached /api/vms inventory.
-func projectsOverview() (projectsData, error) {
+func (d *dashboardReads) projects(ctx context.Context) (projectsData, error) {
 	data := projectsData{Projects: []projectRow{}, Warnings: []string{}}
 	cfg, err := loadHostConfig()
 	if err != nil {
@@ -129,25 +124,47 @@ func projectsOverview() (projectsData, error) {
 	data.Directory = cfg.ProjectsDir
 	roots, warnings := projectDirectories(cfg)
 	data.Warnings = append(data.Warnings, warnings...)
-	containers, err := dockerContainers()
+	rows, err := d.host(ctx)
+	var registered containersData
 	if err != nil {
-		containers = nil
 		data.Warnings = append(data.Warnings, "Docker inventory unavailable; container status and launches may be unavailable.")
+	} else {
+		registered = d.containerRows(ctx, rows)
+		data.Warnings = append(data.Warnings, registered.Warnings...)
 	}
-	registered, registrationErr := containersOverview(context.Background())
-	if registrationErr != nil {
-		data.Warnings = append(data.Warnings, "Existing container inventory unavailable.")
-	}
-	data.Warnings = append(data.Warnings, registered.Warnings...)
-	repos := knownRepos(containers)
+	containers := managedContainers(rows)
+	common := func(root string) (string, error) { return d.common(ctx, root) }
+	trees := func(root string) ([]worktree, error) { return d.trees(ctx, root) }
+	repos := knownReposWith(containers, watchedRepositoriesWith(common), trees)
 	roots = append(roots, cfg.VMProjects...)
 	for _, common := range sortedKeys(repos) {
 		if len(repos[common]) > 0 {
 			roots = append(roots, repos[common][0].Path)
 		}
 	}
-	data.Projects = groupProjectRoots(roots, containers, registered, repos, projectReadProfile{git: git, trees: worktreesOf, checkout: checkoutProject, problem: func(string, string) {}})
-	return data, nil
+	checkout := func(tree worktree, rows []container) projectCheckout {
+		row := checkoutProject(tree, rows)
+		if row.Git {
+			state, err := d.state(ctx, tree.Path)
+			if err != nil {
+				row.worktreeInfo = unavailableStatus()
+				row.GitControls = gitControls{Actions: []string{}, Note: "Cannot read Git status. Refresh to retry."}
+				return row
+			}
+			row.worktreeInfo = state
+			row.GitControls, _ = d.controls.get(ctx, tree.Path+"\x00"+state.Head+"\x00"+strconv.Itoa(state.Changes), func(ctx context.Context) (gitControls, error) { return checkoutGitControls(ctx, tree.Path, state) })
+		}
+		return row
+	}
+	incomplete := false
+	data.Projects = groupProjectRoots(roots, containers, registered, repos, projectReadProfile{
+		git:   func(root string, _ ...string) (string, error) { return common(root) },
+		trees: trees, checkout: checkout, problem: func(string, string) { incomplete = true },
+	})
+	if incomplete {
+		data.Warnings = append(data.Warnings, "Some project roots or Git checkouts could not be inspected. Refresh to retry.")
+	}
+	return data, ctx.Err()
 }
 
 type projectReadProfile struct {

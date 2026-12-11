@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func registeredContainerFixture(t *testing.T) (string, *container) {
@@ -30,7 +31,7 @@ func registeredContainerFixture(t *testing.T) (string, *container) {
 
 func TestExistingComposeRegistrationAndStartPlan(t *testing.T) {
 	_, c := registeredContainerFixture(t)
-	data, err := containersOverview(context.Background())
+	data, err := newDashboardReads().containers(context.Background())
 	if err != nil || len(data.Containers) != 1 {
 		t.Fatalf("inventory: %+v %v", data, err)
 	}
@@ -42,7 +43,7 @@ func TestExistingComposeRegistrationAndStartPlan(t *testing.T) {
 	if err != nil || strings.Join(p.args, " ") != "start --container "+c.ID {
 		t.Fatalf("start plan: %+v %v", p, err)
 	}
-	projects, err := projectsOverview()
+	projects, err := newDashboardReads().projects(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,9 +149,12 @@ func TestExistingComposeDetailsAuthorityAndMasking(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cookie := diagnosticCookie(t, time.Now())
 	get := func(path string) *httptest.ResponseRecorder {
 		r := httptest.NewRecorder()
-		h.ServeHTTP(r, httptest.NewRequest("GET", path, nil))
+		req := httptest.NewRequest("GET", path, nil)
+		req.AddCookie(cookie)
+		h.ServeHTTP(r, req)
 		return r
 	}
 	r := get("/api/container?container=" + c.ID)
@@ -165,8 +169,10 @@ func TestExistingComposeDetailsAuthorityAndMasking(t *testing.T) {
 		}
 	}
 	os.WriteFile(filepath.Join(root, "devkit.json"), []byte(`{"project":"app"}`), 0600)
-	if r := get("/api/container?container=" + c.ID); r.Code == 200 {
-		t.Fatal("revoked details still available")
+	for _, endpoint := range []string{"container?", "logs?", "logs?follow=1&"} {
+		if r := get("/api/" + endpoint + "container=" + c.ID); r.Code != 400 {
+			t.Fatal("revoked registration", endpoint, r.Code)
+		}
 	}
 }
 
@@ -201,7 +207,7 @@ func TestExistingComposeConflictingClaims(t *testing.T) {
 	if _, err := registeredContainer(context.Background(), c.ID); err == nil {
 		t.Fatal("conflicting roots granted authority")
 	}
-	data, err := containersOverview(context.Background())
+	data, err := newDashboardReads().containers(context.Background())
 	if err != nil || len(data.Warnings) == 0 || data.Containers[0].Registered {
 		t.Fatalf("conflict not surfaced: %+v %v", data, err)
 	}

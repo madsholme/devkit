@@ -40,21 +40,20 @@ func TestOperationalReportsShares(t *testing.T) {
 func gcFixture(t *testing.T) gcPlan {
 	t.Helper()
 	freshHistory(t)
-	root := t.TempDir()
+	r := newGitRepo(t)
 	saved := map[string]map[string]string{}
 	for _, id := range []string{"a", "b", "c"} {
-		saved[id] = map[string]string{"devkit.worktree": "/gone/" + id, "devkit.mode": "live"}
-		os.MkdirAll(runDir(root, id), 0700)
-		os.WriteFile(filepath.Join(runDir(root, id), "compose.json"), []byte("retained"), 0600)
+		saved[id] = map[string]string{"devkit.worktree": filepath.Join(r.temp, id), "devkit.mode": "live"}
+		os.MkdirAll(runDir(r.common, id), 0700)
+		os.WriteFile(filepath.Join(runDir(r.common, id), "compose.json"), []byte("retained"), 0600)
 	}
-	swap(t, &repository, func() (string, string, error) { return root, root, nil })
+	swap(t, &repository, func() (string, string, error) { return r.root, r.common, nil })
 	swap(t, &savedPreviews, func(string) (map[string]map[string]string, error) { return saved, nil })
-	swap(t, &worktreesOf, func(string) ([]worktree, error) { return nil, nil })
 	swap(t, &assertOwner, noOwnerCheck)
 	swap(t, &unshareIfShared, func(string) error { return nil })
 	swap(t, &gcSilentUnshare, func(string) error { return nil })
 	swap(t, &stdout, io.Discard)
-	p, err := planGC(root, root)
+	p, err := planGC(r.root, r.common)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +103,9 @@ func TestOperationalReportsGCRevalidation(t *testing.T) {
 			swap(t, &destroyPreview, func(string) error { t.Fatal("unsafe destroy"); return nil })
 			switch reason {
 			case "source":
-				swap(t, &worktreesOf, func(string) ([]worktree, error) { return []worktree{{Path: "/gone/a"}}, nil })
+				if err := os.Mkdir(p.Targets[0].Source, 0700); err != nil {
+					t.Fatal(err)
+				}
 			case "owner":
 				swap(t, &assertOwner, func(string, string) error { return fail("foreign") })
 			case "recovery":
@@ -142,7 +143,7 @@ func TestOperationalReportsJSONFailures(t *testing.T) {
 }
 func TestOperationalReportsGCUnshareWarning(t *testing.T) {
 	p := gcFixture(t)
-	swap(t, &unshareIfShared, func(string) error { return fail("secret-SENTINEL") })
+	swap(t, &unshareIfShared, func(string) error { return remoteShareFailure{fail("secret-SENTINEL")} })
 	swap(t, &destroyPreview, func(string) error { return nil })
 	result, err := applyGC(p)
 	if err != nil || result.Targets[0].Outcome != "destroyed" || len(result.Targets[0].Warnings) != 1 {

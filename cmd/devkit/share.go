@@ -13,10 +13,10 @@ import (
 
 // A public share is a cloudflared container next to a preview. Its labels are the only record of it:
 // the preview it belongs to, the public hostname, the Cloudflare tunnel and DNS record, and when it expires.
-// Tunnels are named devkit-<machine>-<preview> and DNS records carry the comment "devkit share <machine>",
-// so clean-up only ever touches this machine's resources, even when several hosts share one account.
+// New connectors also carry the installation ID from shares/owner.json.
 
 type share struct {
+	Owner      string
 	Preview    string
 	Container  string
 	Host       string
@@ -34,7 +34,7 @@ func shareOf(c container) (share, bool) {
 		return share{}, false
 	}
 	expires, _ := time.Parse(time.RFC3339, l["devkit.share.expires"])
-	return share{Preview: l["devkit.preview"], Container: c.ID, Host: l["devkit.share.host"], URL: l["devkit.share.url"],
+	return share{Owner: l["devkit.share.owner"], Preview: l["devkit.preview"], Container: c.ID, Host: l["devkit.share.host"], URL: l["devkit.share.url"],
 		Tunnel: l["devkit.share.tunnel"], DNS: l["devkit.share.dns"], Expires: expires,
 		Fixed: l["devkit.share.fixed"] == "true", Repository: l["devkit.repository"]}, true
 }
@@ -52,12 +52,20 @@ func allShares() ([]share, error) {
 
 func shareFor(preview string) (share, bool, error) {
 	shares, err := allShares()
+	if err != nil {
+		return share{}, false, err
+	}
+	var current share
+	found := false
 	for _, s := range shares {
 		if s.Preview == preview {
-			return s, true, err
+			if found {
+				return share{}, false, fail("Multiple share connectors for %s. Resolve them before cleanup.", preview)
+			}
+			current, found = s, true
 		}
 	}
-	return share{}, false, err
+	return current, found, nil
 }
 
 // machine names this host in Cloudflare resource names and comments.
@@ -65,9 +73,6 @@ var machine = func() string {
 	name, _ := os.Hostname()
 	return slug(name, 20)
 }
-
-func tunnelPrefix() string { return "devkit-" + machine() + "-" }
-func dnsComment() string   { return "devkit share " + machine() }
 
 // shareName is the DNS label of a preview's share: prefix + preview ID, shortened with a digest
 // when that would pass the 63-character limit of a DNS label.
@@ -174,7 +179,7 @@ func shareLabels(web container, s share) []string {
 	labels := map[string]string{
 		managedLabel: "true", "devkit.service": "share", "devkit.share.host": s.Host, "devkit.share.url": s.URL,
 		"devkit.share.tunnel": s.Tunnel, "devkit.share.dns": s.DNS, "devkit.share.fixed": fmt.Sprint(s.Fixed),
-		"devkit.share.expires": s.Expires.UTC().Format(time.RFC3339),
+		"devkit.share.owner": s.Owner, "devkit.share.expires": s.Expires.UTC().Format(time.RFC3339),
 	}
 	// The share carries its preview's labels, so it groups with the preview wherever containers are listed.
 	for _, key := range []string{"devkit.preview", "devkit.mode", "devkit.project", "devkit.repository", "devkit.worktree",
@@ -266,8 +271,16 @@ func sharePreview(name, fixedHost string, hours int) error {
 		label = fixedHost
 	}
 	host := label + "." + cfg.Domain
+	release, err := lockShares()
+	if err != nil {
+		return err
+	}
+	defer release()
 	web, service, err := shareTarget(name)
 	if err != nil {
+		return err
+	}
+	if err := initialBuildGuard(filepath.Join(runDir(web.Config.Labels["devkit.repository"], name), "compose.json")); err != nil {
 		return err
 	}
 	shares, err := allShares()
@@ -275,60 +288,87 @@ func sharePreview(name, fixedHost string, hours int) error {
 		return err
 	}
 	expires := time.Now().Add(time.Duration(hours) * time.Hour).UTC().Truncate(time.Second)
-	cf := newCloudflare(cfg)
+	var existing *share
 	for _, s := range shares {
 		if s.Preview == name {
 			if s.Host != host {
 				return fail("%s is already shared at %s; run devkit unshare first.", name, s.URL)
 			}
-			return extendShare(cfg, cf, web, s, expires)
-		}
-		if s.Host == host {
+			if existing != nil || s.Owner == "" || s.Repository != web.Config.Labels["devkit.repository"] {
+				return fail("Cannot extend a legacy or ambiguous share. End it first.")
+			}
+			existing = &s
+		} else if s.Host == host {
 			return fail("%s is in use by the share of %s.", host, s.Preview)
 		}
 	}
+	cf := newCloudflare(cfg)
 	if _, err := cf.zoneID(cfg.Domain); err != nil {
 		return err
 	}
+	owner, err := cf.loadShareOwner(existing == nil)
+	if err != nil {
+		return err
+	}
+	if existing != nil {
+		if err := owner.checkShare(cf, cfg.Domain, *existing); err != nil {
+			return err
+		}
+		if err := existing.checkConnectors(shares); err != nil {
+			return err
+		}
+		return extendShare(cfg, cf, web, *existing, expires)
+	}
+	s := share{Owner: owner.ID, Preview: name, Host: host, URL: "https://" + host, Expires: expires, Fixed: fixedHost != "",
+		Repository: web.Config.Labels["devkit.repository"]}
 	records, err := cf.dnsRecords(url.Values{"name": {host}})
 	if err != nil {
 		return err
 	}
-	record := ""
+	prior := s
 	for _, r := range records {
-		// A leftover of this machine's earlier shares may be reused; anything else is not ours to change.
-		if r.Type != "CNAME" || r.Comment != dnsComment() || record != "" {
-			return fail("%s already has a DNS record that devkit on this machine did not create.", host)
+		prior.DNS, prior.Tunnel = r.ID, owner.target(r, cfg.Domain)
+		if len(records) != 1 || r.Name != host || prior.Tunnel == "" || prior.checkConnectors(shares) != nil || owner.checkShare(cf, cfg.Domain, prior) != nil {
+			return fail("%s already has a DNS record that devkit on this machine did not create or cannot verify for this preview.", host)
 		}
-		record = r.ID
 	}
-	s := share{Preview: name, Host: host, URL: "https://" + host, Expires: expires, Fixed: fixedHost != "",
-		Repository: web.Config.Labels["devkit.repository"]}
-	var undo []func()
-	rollback := func(err error) error {
-		for i := len(undo) - 1; i >= 0; i-- {
-			undo[i]()
-		}
-		return err
-	}
-	t, err := cf.createTunnel(tunnelPrefix() + name)
+	t, err := cf.createTunnel(owner.prefix() + name)
 	if err != nil {
 		return err
 	}
+	if owner.preview(t) != name || t.ID == prior.Tunnel {
+		return fail("Cannot verify the newly created tunnel. Inspect Cloudflare before retrying.")
+	}
 	s.Tunnel = t.ID
-	undo = append(undo, func() { cf.deleteTunnel(t.ID) })
+	resetURL := false
+	rollback := func(cause error) error {
+		if resetURL {
+			cause = errors.Join(cause, setPublicURL(s.Repository, name, "", true))
+		}
+		return errors.Join(cause, owner.removeRemote(cf, cfg.Domain, s, prior.Tunnel))
+	}
 	if err := cf.routeTunnel(t.ID, host, service); err != nil {
 		return rollback(err)
 	}
-	if s.DNS, err = cf.pointDNS(record, host, t.ID, dnsComment()); err != nil {
+	if prior.DNS != "" {
+		if err := owner.checkShare(cf, cfg.Domain, prior); err != nil {
+			return rollback(err)
+		}
+	}
+	if s.DNS, err = cf.pointDNS(prior.DNS, host, t.ID, owner.comment()); err != nil {
 		return rollback(err)
 	}
-	undo = append(undo, func() { cf.deleteDNS(s.DNS) })
+	if s.DNS == "" || (prior.DNS != "" && s.DNS != prior.DNS) {
+		return fail("Cannot verify the saved DNS record. Inspect Cloudflare before retrying.")
+	}
+	if err := owner.checkShare(cf, cfg.Domain, s); err != nil {
+		return rollback(err)
+	}
 	token, err := cf.tunnelToken(t.ID)
 	if err != nil {
 		return rollback(err)
 	}
-	undo = append(undo, func() { setPublicURL(s.Repository, name, "", true) })
+	resetURL = true
 	if err := setPublicURL(s.Repository, name, s.URL, true); err != nil {
 		return rollback(err)
 	}
@@ -381,13 +421,6 @@ func removeShare(s share, restartApp bool) error {
 	if err := previewRecoveryGuard(s.Preview, "unshare"); err != nil {
 		return err
 	}
-	current, found, err := shareFor(s.Preview)
-	if err != nil {
-		return err
-	}
-	if !found || current.Container != s.Container || current.Tunnel != s.Tunnel {
-		return fail("Share changed; refresh before removal")
-	}
 	return removeShareLocked(s, restartApp)
 }
 
@@ -396,41 +429,60 @@ func removeShareLocked(s share, restartApp bool) error {
 	return removeShareLockedWith(s, restartApp, removeContainer)
 }
 
+// Only a remote-only failure permits stop, destroy or GC to continue. An
+// unknown error, including lock contention, leaves local revocation unproven.
+type remoteShareFailure struct{ error }
+
 func removeShareLockedWith(s share, restartApp bool, remove func(string) error) error {
-	var problems []string
-	if err := remove(s.Container); err != nil {
-		problems = append(problems, err.Error())
+	release, err := lockShares()
+	if err != nil {
+		return err
 	}
-	if s.Repository != "" {
-		if err := setPublicURL(s.Repository, s.Preview, "", restartApp); err != nil && !errors.Is(err, os.ErrNotExist) {
-			problems = append(problems, err.Error())
-		}
+	defer release()
+	current, found, err := shareFor(s.Preview)
+	if err != nil {
+		return err
 	}
-	cfg, ok, err := loadShareConfig()
-	switch {
-	case err != nil:
-		problems = append(problems, err.Error())
-	case !ok:
-		problems = append(problems, "sharing is not configured, so the Cloudflare tunnel and DNS record were left in place")
-	default:
-		cf := newCloudflare(cfg)
-		if _, err := cf.zoneID(cfg.Domain); err != nil {
-			problems = append(problems, err.Error())
-		} else if s.DNS != "" {
-			if err := cf.deleteDNS(s.DNS); err != nil {
-				problems = append(problems, err.Error())
-			}
-		}
-		if s.Tunnel != "" {
-			if err := cf.deleteTunnel(s.Tunnel); err != nil {
-				problems = append(problems, err.Error())
-			}
-		}
+	if !found || current != s || s.Container == "" {
+		return fail("Share changed; refresh before removal")
 	}
-	if len(problems) > 0 {
-		return fmt.Errorf("unsharing %s: %s", s.Preview, strings.Join(problems, "; "))
+	// Local shutdown must still work when credentials or remote proof are lost.
+	localErr := remove(s.Container)
+	if s.Repository == "" {
+		localErr = errors.Join(localErr, fail("Cannot verify the preview's saved public URL."))
+	} else if err := setPublicURL(s.Repository, s.Preview, "", restartApp); err != nil && (!restartApp || !errors.Is(err, os.ErrNotExist)) {
+		localErr = errors.Join(localErr, err)
+	}
+	remoteErr := endRemoteShare(s)
+	if localErr != nil {
+		return fmt.Errorf("unsharing %s: %w", s.Preview, errors.Join(localErr, remoteErr))
+	}
+	if remoteErr != nil {
+		return remoteShareFailure{fmt.Errorf("unsharing %s: %w", s.Preview, remoteErr)}
 	}
 	return nil
+}
+
+func endRemoteShare(s share) error {
+	cfg, ok, err := loadShareConfig()
+	if err != nil || !ok {
+		return fail("Sharing is unavailable. The Cloudflare tunnel and DNS record were left in place.")
+	}
+	cf := newCloudflare(cfg)
+	if _, err := cf.zoneID(cfg.Domain); err != nil {
+		return err
+	}
+	o, err := cf.loadShareOwner(false)
+	if err != nil {
+		return err
+	}
+	if s.Owner == "" {
+		o.ID = ""
+	}
+	if s.DNS == "" || s.Tunnel == "" {
+		return fail("Missing local share IDs. Check Cloudflare manually.")
+	}
+	return o.removeRemote(cf, cfg.Domain, s, "")
 }
 
 // unshareIfShared removes a preview's share before it is stopped or destroyed.
@@ -495,71 +547,132 @@ func reapExpired(now time.Time) ([]string, error) {
 	return removed, nil
 }
 
-// shareRecords are this machine's share DNS records.
-func shareRecords(cf *cloudflare) ([]dnsRecord, error) {
-	return cf.dnsRecords(url.Values{"type": {"CNAME"}, "comment.exact": {dnsComment()}})
+// Read both inventories before considering any deletion. Include legacy
+// resources for diagnostics only, never as candidates for automated cleanup.
+func shareInventory(cf *cloudflare, o shareOwner) ([]tunnel, []dnsRecord, error) {
+	legacy := shareOwner{Machine: o.Machine}
+	tunnels, err := cf.listTunnels(legacy.prefix())
+	if err != nil {
+		return nil, nil, fail("Cannot obtain a complete Cloudflare Tunnel list. Check access and pagination.")
+	}
+	records, err := cf.dnsRecords(url.Values{"comment.exact": {legacy.comment()}})
+	if err == nil && o.ID != "" {
+		var owned []dnsRecord
+		owned, err = cf.dnsRecords(url.Values{"comment.exact": {o.comment()}})
+		records = append(records, owned...)
+	}
+	if err != nil {
+		return nil, nil, fail("Cannot obtain a complete DNS list. Check access and pagination.")
+	}
+	return tunnels, records, nil
 }
 
-// leftovers are this machine's tunnels and DNS records that no share container uses any more, e.g.
-// after a crash halfway through share. Anything younger than grace is left out, so a share that is
-// being created right now is never one.
-func leftovers(tunnels []tunnel, records []dnsRecord, shares []share, grace time.Duration) ([]tunnel, []dnsRecord) {
-	live := map[string]bool{}
-	for _, s := range shares {
-		live[s.Tunnel] = true
-	}
-	old := func(created string) bool {
-		t, err := time.Parse(time.RFC3339, created)
-		return err == nil && time.Since(t) > grace
-	}
-	var lostTunnels []tunnel
+func oldShareResource(created string, grace time.Duration) bool {
+	t, err := time.Parse(time.RFC3339, created)
+	return err == nil && time.Since(t) > grace
+}
+
+// Each candidate comprises a tunnel and, if present, its single bound CNAME.
+// A DNS record alone does not establish which preview its target belongs to.
+func leftovers(o shareOwner, domain string, tunnels []tunnel, records []dnsRecord, shares []share, grace time.Duration) ([]share, error) {
+	candidates := map[string]share{}
+	protected := map[string]bool{}
+	legacy := shareOwner{Machine: o.Machine}
+	var uncertain error
 	for _, t := range tunnels {
-		if !live[t.ID] && strings.HasPrefix(t.Name, tunnelPrefix()) && t.DeletedAt == nil && old(t.CreatedAt) {
-			lostTunnels = append(lostTunnels, t)
+		if t.DeletedAt != nil || !oldShareResource(t.CreatedAt, grace) {
+			continue
 		}
+		s := share{Owner: o.ID, Tunnel: t.ID, Preview: o.preview(t)}
+		if s.checkConnectors(shares) != nil {
+			continue
+		}
+		if o.ID == "" || s.Preview == "" {
+			if legacy.preview(t) != "" && !versionedTunnel.MatchString(t.Name) || o.ID == "" || strings.HasPrefix(t.Name, o.prefix()) {
+				uncertain = fail("Unverified or legacy Cloudflare leftovers require manual reconciliation.")
+			}
+			continue
+		}
+		candidates[t.ID] = s
 	}
-	var lostRecords []dnsRecord
 	for _, r := range records {
-		if r.Comment == dnsComment() && !live[strings.TrimSuffix(r.Content, ".cfargotunnel.com")] && old(r.CreatedOn) {
-			lostRecords = append(lostRecords, r)
+		id := strings.TrimSuffix(r.Content, ".cfargotunnel.com")
+		s, ok := candidates[id]
+		s.DNS, s.Host, s.URL = r.ID, r.Name, "https://"+r.Name
+		s.Tunnel = id
+		if s.checkConnectors(shares) != nil || !oldShareResource(r.CreatedOn, grace) {
+			protected[id] = true
+			continue
+		}
+		if !ok || o.ID == "" || o.target(r, domain) != id || candidates[id].DNS != "" {
+			protected[id] = true
+			uncertain = fail("Unverified or legacy Cloudflare leftovers require manual reconciliation.")
+			continue
+		}
+		candidates[id] = s
+	}
+	var lost []share
+	for _, id := range sortedKeys(candidates) {
+		if !protected[id] {
+			lost = append(lost, candidates[id])
 		}
 	}
-	return lostTunnels, lostRecords
+	return lost, uncertain
 }
 
-// sweepOrphans deletes this machine's leftovers in Cloudflare.
+// sweepOrphans never takes a preview lock. Unshare and extension hold the
+// installation lock across local changes and remote operations.
 func sweepOrphans(cfg shareConfig, grace time.Duration) ([]string, error) {
-	shares, err := allShares()
+	release, err := lockShares()
 	if err != nil {
 		return nil, err
+	}
+	defer release()
+	shares, err := allShares()
+	if err != nil {
+		return nil, fail("Cannot list local share connectors.")
 	}
 	cf := newCloudflare(cfg)
 	if _, err := cf.zoneID(cfg.Domain); err != nil {
-		return nil, err
+		return nil, fail("Cannot resolve the Cloudflare share zone.")
 	}
-	tunnels, err := cf.listTunnels(tunnelPrefix())
+	o, err := cf.loadShareOwner(false)
 	if err != nil {
 		return nil, err
 	}
-	records, recordsErr := shareRecords(cf)
-	lostTunnels, lostRecords := leftovers(tunnels, records, shares, grace)
+	tunnels, records, err := shareInventory(cf, o)
+	if err != nil {
+		return nil, err
+	}
+	lost, problems := leftovers(o, cfg.Domain, tunnels, records, shares, grace)
 	var removed []string
-	for _, t := range lostTunnels {
-		if err := cf.deleteTunnel(t.ID); err == nil {
-			removed = append(removed, "tunnel "+t.Name)
-			happened("sweep", "", "tunnel "+t.Name)
+	for _, s := range lost {
+		if s.DNS != "" {
+			if err := o.recheckOrphan(cf, cfg.Domain, s, grace); err != nil {
+				problems = errors.Join(problems, err)
+				continue
+			}
+			if err := cf.deleteDNS(s.DNS); err != nil {
+				problems = errors.Join(problems, fail("Cannot remove DNS record %s. Its tunnel was retained.", s.Host))
+				continue
+			}
+			removed = append(removed, "DNS "+s.Host)
+			happened("sweep", "", "DNS record "+s.Host)
 		}
-	}
-	if recordsErr != nil {
-		return removed, recordsErr
-	}
-	for _, r := range lostRecords {
-		if err := cf.deleteDNS(r.ID); err == nil {
-			removed = append(removed, "DNS "+r.Name)
-			happened("sweep", "", "DNS record "+r.Name)
+		s.DNS = ""
+		if err := o.recheckOrphan(cf, cfg.Domain, s, grace); err != nil {
+			problems = errors.Join(problems, err)
+			continue
 		}
+		if err := cf.deleteTunnel(s.Tunnel); err != nil {
+			problems = errors.Join(problems, fail("Cannot remove the tunnel for %s. Check Cloudflare access and connections.", s.Preview))
+			continue
+		}
+		name := "tunnel " + o.prefix() + s.Preview
+		removed = append(removed, name)
+		happened("sweep", "", name)
 	}
-	return removed, nil
+	return removed, problems
 }
 
 func listShares() error {
@@ -587,13 +700,33 @@ func cleanShares() error {
 	if err != nil {
 		return err
 	}
-	cfg, ok, err := loadShareConfig()
-	if err != nil || !ok {
-		return err
-	}
-	swept, err := sweepOrphans(cfg, 10*time.Minute)
+	swept, err := sweepConfiguredShares()
 	for _, r := range swept {
 		fmt.Fprintf(stdout, "removed leftover %s\n", r)
 	}
 	return err
+}
+
+func sweepConfiguredShares() ([]string, error) {
+	cfg, ok, err := loadShareConfig()
+	if err != nil {
+		return nil, fail("Cannot load sharing credentials or configuration.")
+	}
+	if !ok {
+		return nil, nil
+	}
+	return sweepOrphans(cfg, 10*time.Minute)
+}
+
+// The CLI already records failure in dispatch. Background runs report their
+// own single failure while retaining each successful removal in history.
+func scheduledSweep(out, diagnostics io.Writer) {
+	swept, err := sweepConfiguredShares()
+	for _, r := range swept {
+		fmt.Fprintf(out, "devkit web: removed leftover %s\n", r)
+	}
+	if err != nil {
+		fmt.Fprintf(diagnostics, "devkit web: sweeping shares: %v\n", err)
+		failed("sweep", "", err)
+	}
 }

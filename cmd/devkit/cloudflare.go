@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strings"
 	"time"
 )
 
@@ -19,12 +18,32 @@ type cloudflare struct {
 	client               *http.Client
 }
 
-type apiError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
+// Automated decisions only use complete, single-page inventories. Cloudflare
+// may cap per_page below the requested value, so a short page alone is no proof.
+type cloudflarePage struct {
+	Page  int  `json:"page"`
+	Count int  `json:"count"`
+	Total *int `json:"total_count"`
+	Pages *int `json:"total_pages"`
 }
 
-func cloudflareClient() *http.Client { return &http.Client{Timeout: 30 * time.Second} }
+func (p cloudflarePage) complete(raw json.RawMessage) bool {
+	var rows []json.RawMessage
+	if json.Unmarshal(raw, &rows) != nil || rows == nil || p.Page != 1 || p.Count != len(rows) {
+		return false
+	}
+	if p.Total != nil && *p.Total != p.Count {
+		return false
+	}
+	if p.Pages != nil && *p.Pages != 1 && !(*p.Pages == 0 && p.Count == 0) {
+		return false
+	}
+	return p.Total != nil || p.Pages != nil
+}
+
+func cloudflareClient() *http.Client {
+	return &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
 
 func newCloudflare(cfg shareConfig) *cloudflare {
 	return &cloudflare{token: cfg.token, account: cfg.AccountID, zone: cfg.ZoneID, client: cloudflareClient()}
@@ -57,21 +76,17 @@ func (c *cloudflare) call(method, path string, query url.Values, body, result an
 	defer resp.Body.Close()
 	var envelope struct {
 		Success bool            `json:"success"`
-		Errors  []apiError      `json:"errors"`
+		Page    cloudflarePage  `json:"result_info"`
 		Result  json.RawMessage `json:"result"`
 	}
-	data, _ := io.ReadAll(resp.Body)
-	if err := json.Unmarshal(data, &envelope); err != nil {
+	data, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 || json.Unmarshal(data, &envelope) != nil || !envelope.Success {
 		return fmt.Errorf("Cloudflare %s %s: HTTP %d", method, path, resp.StatusCode)
 	}
-	if !envelope.Success {
-		messages := []string{}
-		for _, e := range envelope.Errors {
-			messages = append(messages, fmt.Sprintf("%s (%d)", e.Message, e.Code))
-		}
-		return fmt.Errorf("Cloudflare %s %s: %s", method, path, strings.Join(messages, "; "))
+	if query.Has("per_page") && !envelope.Page.complete(envelope.Result) {
+		return fail("Cloudflare returned an incomplete or paginated inventory.")
 	}
-	if result != nil && len(envelope.Result) > 0 {
+	if result != nil {
 		return json.Unmarshal(envelope.Result, result)
 	}
 	return nil
@@ -138,14 +153,9 @@ func (c *cloudflare) deleteTunnel(id string) error {
 	if err := c.call("DELETE", path+"/connections", nil, nil, nil); err != nil {
 		return err
 	}
-	var err error
-	for attempt := 0; attempt < 5; attempt++ {
-		if err = c.call("DELETE", path, nil, nil, nil); err == nil {
-			return nil
-		}
-		time.Sleep(time.Duration(attempt+1) * time.Second)
-	}
-	return err
+	// Do not replay an uncertain deletion. A later sweep will revalidate the
+	// remaining resource against a fresh inventory.
+	return c.call("DELETE", path, nil, nil, nil)
 }
 
 func (c *cloudflare) zoneID(domain string) (string, error) {
@@ -161,6 +171,9 @@ func (c *cloudflare) zoneID(domain string) (string, error) {
 	if len(zones) == 0 {
 		return "", fail("Cloudflare has no zone %s for this token; add the domain or set zone_id.", domain)
 	}
+	if len(zones) != 1 || !cloudflareID.MatchString(zones[0].ID) {
+		return "", fail("Cannot identify a unique Cloudflare zone.")
+	}
 	c.zone = zones[0].ID
 	return c.zone, nil
 }
@@ -172,6 +185,12 @@ func (c *cloudflare) dnsRecords(query url.Values) ([]dnsRecord, error) {
 	return records, err
 }
 
+func (c *cloudflare) getDNS(id string) (dnsRecord, error) {
+	var r dnsRecord
+	err := c.call("GET", "/zones/"+url.PathEscape(c.zone)+"/dns_records/"+url.PathEscape(id), nil, nil, &r)
+	return r, err
+}
+
 // pointDNS makes host a proxied CNAME to the tunnel, updating record if it is not empty.
 func (c *cloudflare) pointDNS(record, host, tunnelID, comment string) (string, error) {
 	body := map[string]any{"type": "CNAME", "name": host, "content": tunnelID + ".cfargotunnel.com",
@@ -179,7 +198,8 @@ func (c *cloudflare) pointDNS(record, host, tunnelID, comment string) (string, e
 	var saved dnsRecord
 	path := "/zones/" + url.PathEscape(c.zone) + "/dns_records"
 	if record == "" {
-		return saved.ID, c.call("POST", path, nil, body, &saved)
+		err := c.call("POST", path, nil, body, &saved)
+		return saved.ID, err
 	}
 	err := c.call("PUT", path+"/"+url.PathEscape(record), nil, body, &saved)
 	return saved.ID, err

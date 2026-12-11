@@ -25,7 +25,7 @@ func TestProjectDirectoryDiscoversGitAndLaunchesWithoutPreviews(t *testing.T) {
 	linked := filepath.Join(t.TempDir(), "feature")
 	r.git("worktree", "add", "-b", "feature", linked)
 	projectHost(t, r.temp)
-	swap(t, &dockerContainers, withContainers())
+	swap(t, &hostContainers, withDashboardContainers())
 	repos := knownRepos(nil)
 	if len(repos[r.common]) != 2 {
 		t.Fatalf("missing main/linked checkouts: %+v", repos)
@@ -88,7 +88,7 @@ func TestProjectsAPIShowsUnconfiguredFoldersWithoutDocker(t *testing.T) {
 	os.WriteFile(filepath.Join(parent, "broken", "devkit.json"), []byte(`{"project":"bad","vms":[{}]}`), 0600)
 	os.Symlink(t.TempDir(), filepath.Join(parent, "outside"))
 	projectHost(t, parent)
-	swap(t, &dockerContainers, func() ([]container, error) { return nil, errors.New("docker offline") })
+	swap(t, &hostContainers, func(context.Context) ([]container, error) { return nil, errors.New("docker offline") })
 	handler, err := newHandler()
 	if err != nil {
 		t.Fatal(err)
@@ -138,8 +138,8 @@ func TestProjectsTreeUsesGitIdentityAndPreservesCheckoutState(t *testing.T) {
 	web.Config.Labels["devkit.repository"] = r.common
 	web.Config.Labels["devkit.worktree"] = r.root
 	web.Config.Labels["devkit.mode"] = "live"
-	swap(t, &dockerContainers, withContainers(web))
-	data, err := projectsOverview()
+	swap(t, &hostContainers, withDashboardContainers(web))
+	data, err := newDashboardReads().projects(context.Background())
 	if err != nil || len(data.Projects) != 1 {
 		t.Fatalf("not deduplicated: %+v %v", data, err)
 	}
@@ -182,8 +182,8 @@ func TestProjectsKeepDistinctClonesAndUnconfiguredRepositories(t *testing.T) {
 	if err := writeConfigFile(map[string]any{"projects_dir": a.temp, "vm_projects": []string{b.root}}); err != nil {
 		t.Fatal(err)
 	}
-	swap(t, &dockerContainers, withContainers())
-	data, err := projectsOverview()
+	swap(t, &hostContainers, withDashboardContainers())
+	data, err := newDashboardReads().projects(context.Background())
 	if err != nil || len(data.Projects) != 2 {
 		t.Fatalf("independent clones merged: %+v %v", data, err)
 	}
@@ -202,8 +202,8 @@ func TestProjectsLaunchUsesComposeDefaultsAndExplicitRoots(t *testing.T) {
 	if err := writeConfigFile(map[string]any{"vm_projects": []string{r.root}}); err != nil {
 		t.Fatal(err)
 	}
-	swap(t, &dockerContainers, withContainers())
-	data, err := projectsOverview()
+	swap(t, &hostContainers, withDashboardContainers())
+	data, err := newDashboardReads().projects(context.Background())
 	if err != nil || len(data.Projects) != 1 || !data.Projects[0].Main.Docker {
 		t.Fatalf("default compose not launchable: %+v %v", data, err)
 	}

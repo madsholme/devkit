@@ -138,7 +138,7 @@ func projectsReport(ctx context.Context) operationReport {
 	profile := projectReadProfile{
 		git:      func(root string, args ...string) (string, error) { return observationGit(ctx, root, args...) },
 		trees:    func(root string) ([]worktree, error) { return observationTrees(ctx, root) },
-		checkout: func(tree worktree, cs []container) projectCheckout { return checkoutProjectWith(tree, cs, false) },
+		checkout: checkoutProject,
 		problem: func(code, target string) {
 			r.unavailable(code, target, "Project identity or directory evidence is unavailable.")
 		},

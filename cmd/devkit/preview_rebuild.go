@@ -373,7 +373,11 @@ func makeRebuildPlan(name string, recover bool) rebuildPlan {
 	if !previewID.MatchString(name) {
 		return bad("rebuild.target", "Use an exact preview ID.")
 	}
-	old, err := readCompose(filepath.Join(runDir(common, name), "compose.json"))
+	path := filepath.Join(runDir(common, name), "compose.json")
+	if err := initialBuildGuard(path); err != nil {
+		return bad("rebuild.initial-build", err.Error())
+	}
+	old, err := readCompose(path)
 	if err != nil {
 		return bad("rebuild.saved", "Saved configuration is unavailable.")
 	}

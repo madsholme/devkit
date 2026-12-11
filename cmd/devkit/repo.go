@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -217,7 +218,21 @@ func sourceWorktree(labels map[string]string, trees []worktree) (path string, ex
 
 func runDir(common, name string) string { return filepath.Join(common, "devkit", "runs", name) }
 
-// savedPreviews returns the labels of every preview with saved configuration in this repository, by preview ID.
+// Only these labels identify a preview's source across services and over
+// time. Unsharing can legitimately change the web service's routing labels.
+func previewSourceLabels(labels map[string]string) map[string]string {
+	source := map[string]string{}
+	for _, key := range []string{managedLabel, "devkit.preview", "devkit.repository", "devkit.project",
+		"devkit.mode", "devkit.identity", "devkit.commit", "devkit.branch", "devkit.worktree"} {
+		if value, ok := labels[key]; ok {
+			source[key] = value
+		}
+	}
+	return source
+}
+
+// savedPreviews keeps the ID reserved but returns nil labels for a conflicting
+// source. Never let service sort order decide which checkout owns the data.
 var savedPreviews = func(common string) (map[string]map[string]string, error) {
 	paths, _ := filepath.Glob(filepath.Join(common, "devkit", "runs", "*", "compose.json"))
 	sort.Strings(paths)
@@ -227,26 +242,45 @@ var savedPreviews = func(common string) (map[string]map[string]string, error) {
 		if err != nil {
 			return nil, err
 		}
+		id := filepath.Base(filepath.Dir(path))
 		labels := map[string]string{}
+		var source map[string]string
 		services := object(project, "services")
 		for _, name := range sortedKeys(services) {
-			if l := stringMap(object(asObject(services[name]), "labels")); l[managedLabel] == "true" {
-				labels = l
+			raw := object(asObject(services[name]), "labels")
+			l := stringMap(raw)
+			if l[managedLabel] != "true" {
+				continue
+			}
+			current := previewSourceLabels(l)
+			_, hasID := raw["devkit.preview"]
+			_, hasRepo := raw["devkit.repository"]
+			_, hasPath := raw["devkit.worktree"]
+			if (hasID && l["devkit.preview"] != id) || (hasRepo && l["devkit.repository"] != common) ||
+				(hasPath && l["devkit.worktree"] == "") || (source != nil && !maps.Equal(source, current)) {
+				labels = nil
 				break
 			}
+			if source == nil {
+				labels, source = l, current
+			}
 		}
-		previews[filepath.Base(filepath.Dir(path))] = labels
+		previews[id] = labels
 	}
 	return previews, nil
 }
 
 func liveIdentity(root string) (branch, identity string, err error) {
-	abbrev, err := git(root, "rev-parse", "--abbrev-ref", "HEAD")
+	return liveIdentityWith(root, git)
+}
+
+func liveIdentityWith(root string, readGit func(string, ...string) (string, error)) (branch, identity string, err error) {
+	abbrev, err := readGit(root, "rev-parse", "--abbrev-ref", "HEAD")
 	if err != nil {
 		return "", "", err
 	}
 	if abbrev != "HEAD" {
-		if branch, err = git(root, "symbolic-ref", "--quiet", "--short", "HEAD"); err != nil {
+		if branch, err = readGit(root, "symbolic-ref", "--quiet", "--short", "HEAD"); err != nil {
 			return "", "", err
 		}
 		return branch, branch, nil

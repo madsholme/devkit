@@ -55,6 +55,9 @@ def rebuild_checks(tmp, project, preflight_only=False):
     (root / "devkit.json").write_text(json.dumps(cfg))
     model = (root / "compose.live.yaml").read_text().replace("image: python:3.13-slim", "image: devkit/" + project + ":live\n    build: .")
     model = model.replace("      - .:/app:ro\n", "")
+    # Exercise multiple checks within the four-second failure budget even on
+    # busy hosts. Keep the real HTTP probe and the same unhealthy-path assertion.
+    model = model.replace("interval: 3s", "interval: 500ms")
     (root / "compose.live.yaml").write_text(model)
     (root / "message.txt").write_text("rebuild-v1")
     app = (root / "app.py").read_text().replace('self.send_response(200)', 'self.send_response(503 if (data_dir / "fail-health").exists() else 200)', 1)
@@ -214,6 +217,15 @@ def main():
             log_marker(review, review_marker)
             live_id = a["Config"]["Labels"]["devkit.preview"]
             review_id = labels["devkit.preview"]
+            # The review started last. Exec must still select the live checkout.
+            code = "import os, sys; print(os.getuid(), os.getgid(), sys.stdin.read(), open('message.txt').read())"
+            result = subprocess.run([CLI, "exec", "python", "-c", code], cwd=paths[0], env=env,
+                                    input="stdin", text=True, capture_output=True, check=True)
+            assert result.stdout.strip() == f"{os.getuid()} {os.getgid()} stdin Agent edits after review build"
+            result = subprocess.run([CLI, "exec", "-s", "web", "python", "-c", "raise SystemExit(23)"],
+                                    cwd=paths[1], env=env)
+            assert result.returncode == 23
+            print("PASS: live exec selection, UID/GID, stdin and service exit status", flush=True)
             live_logs, review_logs = exact_logs(root, live_id), exact_logs(root, review_id)
             assert live_marker in live_logs and review_marker not in live_logs
             assert review_marker in review_logs and live_marker not in review_logs
@@ -267,6 +279,15 @@ def main():
             orphan_id = b["Config"]["Labels"]["devkit.preview"]
             run("git", "worktree", "remove", "--force", paths[1], cwd=root)
             before = {c["Id"] for c in containers(project)}
+            # A replacement directory at the old path blocks even confirmed GC.
+            paths[1].mkdir()
+            uncertain = json.loads(run(CLI, "gc", "--yes", "--json", cwd=root, capture=True))
+            assert uncertain["complete"] and uncertain["data"]["apply"]
+            kept = {t["id"]: t["reason"] for t in uncertain["data"]["targets"] if t["outcome"] == "kept"}
+            assert kept == {live_id: "source_present", review_id: "source_present", orphan_id: "source_unknown"}, kept
+            assert any(c["target"] == orphan_id and c["status"] == "warn" for c in uncertain["checks"])
+            assert {c["Id"] for c in containers(project)} == before
+            paths[1].rmdir()
             gc_plan = json.loads(run(CLI, "gc", "--json", cwd=root, capture=True))
             assert gc_plan["complete"] and not gc_plan["data"]["apply"]
             targets = {t["id"]: t["outcome"] for t in gc_plan["data"]["targets"]}

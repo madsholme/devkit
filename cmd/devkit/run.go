@@ -20,18 +20,24 @@ func (e userError) Error() string { return string(e) }
 
 func fail(format string, args ...any) error { return userError(fmt.Sprintf(format, args...)) }
 
-// commandError reports a failed external command, like Python's CalledProcessError.
+// A command and its underlying error may contain hook text or credentials.
+// Keep the cause for errors.As but only report recognized programs and status.
 type commandError struct {
-	args []string
-	err  error
+	program string
+	err     error
 }
 
 func (e *commandError) Error() string {
+	name := "Command"
+	switch e.program {
+	case "sh", "docker", "git", "tailscale", "systemctl":
+		name = e.program
+	}
 	var exit *exec.ExitError
 	if errors.As(e.err, &exit) {
-		return fmt.Sprintf("command %q returned non-zero exit status %d", strings.Join(e.args, " "), exit.ExitCode())
+		return fmt.Sprintf("%s failed with exit status %d", name, exit.ExitCode())
 	}
-	return fmt.Sprintf("command %q failed: %v", strings.Join(e.args, " "), e.err)
+	return name + " failed."
 }
 
 func (e *commandError) Unwrap() error { return e.err }
@@ -41,6 +47,24 @@ type runOpts struct {
 	env     []string // nil inherits the environment
 	capture bool     // return stdout instead of passing it through
 	quiet   bool     // discard stderr: for probes whose failure the caller reports
+}
+
+// Git terminates path output with one newline. Any other whitespace
+// belongs to the path and may distinguish two neighboring repositories.
+func commandOutput(args []string, out string) string {
+	if n := len(args); n >= 3 && args[0] == "git" {
+		command := args[n-2]
+		if command == "--path-format=absolute" {
+			command = args[n-3]
+		}
+		if command == "rev-parse" {
+			switch args[n-1] {
+			case "--show-toplevel", "--git-common-dir", "--absolute-git-dir":
+				return strings.TrimSuffix(out, "\n")
+			}
+		}
+	}
+	return strings.TrimSpace(out)
 }
 
 // runCommand runs a command with stderr passed through; tests replace it.
@@ -58,9 +82,9 @@ var runCommand = func(args []string, o runOpts) (string, error) {
 		cmd.Stdout = os.Stdout
 	}
 	if err := cmd.Run(); err != nil {
-		return "", &commandError{args, err}
+		return "", &commandError{args[0], err}
 	}
-	return strings.TrimSpace(out.String()), nil
+	return commandOutput(cmd.Args, out.String()), nil
 }
 
 func capture(args ...string) (string, error) { return runCommand(args, runOpts{capture: true}) }

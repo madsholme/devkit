@@ -23,6 +23,9 @@ func restartPolicy(service map[string]any) {
 // up starts a saved preview, bringing previews saved by older versions up to date: it adds the
 // restart policy, and unpins routers from the single entrypoint Traefik had before proxy.listen.
 func up(path string) error {
+	if err := initialBuildGuard(path); err != nil {
+		return err
+	}
 	saved, err := readCompose(path)
 	if err != nil {
 		return err
@@ -251,6 +254,20 @@ func preparePreview(mode, ref string) (err error) {
 	}
 	name := findSaved(saved, cfg.Project, mode, identity)
 	if name == "" {
+		// Missing or changed labels must not turn a pending retry into a
+		// second allocation under a clash name.
+		if mode == "live" {
+			base := previewName(cfg.Project, mode, label, commit, identity)
+			for _, id := range []string{base, clashName(base, common, identity, mode), legacyName(cfg.Project, identity, mode)} {
+				if labels, exists := saved[id]; exists && labels == nil {
+					return fail("Preview %s has conflicting saved source labels.", id)
+				}
+				pending, err := pendingInitialBuild(filepath.Join(runDir(common, id), "compose.json"))
+				if err != nil || (pending != nil && pending.Identity == identity && pending.Project == cfg.Project) {
+					return initialBuildConflict()
+				}
+			}
+		}
 		if name, err = newPreviewName(common, cfg.Project, mode, label, commit, identity); err != nil {
 			return err
 		}
@@ -267,10 +284,25 @@ func preparePreview(mode, ref string) (err error) {
 	if err != nil {
 		return err
 	}
+	if labels, exists := saved[name]; exists && labels == nil {
+		return fail("Preview %s has conflicting saved source labels.", name)
+	}
 	state := runDir(common, name)
 	path := filepath.Join(state, "compose.json")
 	if err := assertOwner(name, common); err != nil {
 		return err
+	}
+	pending, err := pendingInitialBuild(path)
+	if err != nil {
+		return err
+	}
+	if pending != nil {
+		if mode != "live" || pending.Worktree != root || pending.Project != cfg.Project || pending.Identity != identity {
+			return initialBuildConflict()
+		}
+		if err := finishInitialBuild(path, pending); err != nil {
+			return err
+		}
 	}
 	exists := isFile(path)
 	previous := ""
@@ -278,17 +310,17 @@ func preparePreview(mode, ref string) (err error) {
 		previous = saved[name]["devkit.worktree"]
 	}
 	if mode == "live" && previous != "" && previous != root {
-		trees, err := worktreesOf(root)
+		inventory, err := gcEvidence(root, common)
 		if err != nil {
 			return err
 		}
-		if _, ok := branchOf(trees, previous); ok {
-			return fail("Preview %s belongs to the worktree %s.", name, previous)
+		if _, state := gcSourceState(saved[name], inventory); state != sourceRemoved {
+			return fail("Cannot rebind preview %s without confirming removal of worktree %s.", name, previous)
 		}
 		// The branch moved to a new worktree: re-render the source mount, keep the data volumes.
 		fmt.Fprintf(os.Stderr, "Rebinding %s from removed worktree %s.\n", name, previous)
 	} else if exists {
-		// Reusing a preview never reseeds or rebuilds it. Destroy explicitly first.
+		// Resume the saved model without re-rendering or reallocating ports.
 		if err := up(path); err != nil {
 			return err
 		}
@@ -391,7 +423,11 @@ func preparePreview(mode, ref string) (err error) {
 	// A new preview builds its images from the current files: a destroyed preview of the same name
 	// leaves its images behind, and up alone would reuse them. Resuming never rebuilds.
 	if hasBuild(resolved) {
-		if err := composeRun(path, "build"); err != nil {
+		pending, err := pendingInitialBuild(path)
+		if err != nil {
+			return err
+		}
+		if err := finishInitialBuild(path, pending); err != nil {
 			return err
 		}
 	}
@@ -413,11 +449,26 @@ func preparePreview(mode, ref string) (err error) {
 var destroyPreview = func(path string) error { return destroyPreviewWith(path, composeRun) }
 
 func destroyPreviewWith(path string, run func(string, ...string) error) error {
+	pending, err := pendingInitialBuild(path)
+	if err != nil {
+		return err
+	}
 	if err := run(path, "down", "--volumes", "--remove-orphans"); err != nil {
 		return err
 	}
+	if pending != nil {
+		current, err := pendingInitialBuild(path)
+		if err != nil || current == nil || *current != *pending {
+			return initialBuildConflict()
+		}
+	}
 	if err := os.Remove(path); err != nil {
 		return err
+	}
+	if pending != nil {
+		if err := os.Remove(initialBuildPath(path)); err != nil {
+			return err
+		}
 	}
 	if err := releaseMediaPorts(path); err != nil {
 		return err
@@ -462,8 +513,11 @@ func lifecycle(action, name string) error {
 	if action != "start" && !recovering {
 		// A stopped or destroyed preview must not stay public.
 		if err := unshareIfShared(name); err != nil {
-			fmt.Fprintf(os.Stderr, "devkit: %v\n", err)
 			failed("unshare", name, err)
+			if _, remoteOnly := err.(remoteShareFailure); !remoteOnly {
+				return err
+			}
+			fmt.Fprintf(os.Stderr, "devkit: %v\n", err)
 		}
 	}
 	switch action {
@@ -577,32 +631,6 @@ func publish(ref string) error {
 	return nil
 }
 
-// liveService returns a running container of the current worktree's live preview: the web service's
-// unless service names another.
-func liveService(root, service string) (string, error) {
-	if service == "" {
-		cfg, err := loadConfig(root)
-		if err != nil {
-			return "", err
-		}
-		service = cfg.webService()
-	} else if !serviceName.MatchString(service) {
-		return "", fail("Use an exact Compose service name.")
-	}
-	containers, err := dockerContainers()
-	if err != nil {
-		return "", err
-	}
-	for _, c := range containers {
-		labels := c.Config.Labels
-		if c.State.Running && labels["devkit.mode"] == "live" && labels["devkit.worktree"] == root &&
-			labels["com.docker.compose.service"] == service {
-			return c.ID, nil
-		}
-	}
-	return "", fail("No running %s container in this worktree's live preview. Run devkit live first.", service)
-}
-
 func isTerminal(f *os.File) bool {
 	info, err := f.Stat()
 	return err == nil && info.Mode()&os.ModeCharDevice != 0
@@ -610,11 +638,7 @@ func isTerminal(f *os.File) bool {
 
 // execLive runs a command in a live preview container (the web service's by default) and returns its exit code.
 func execLive(service string, command []string) (int, error) {
-	root, _, err := repository()
-	if err != nil {
-		return 1, err
-	}
-	id, err := liveService(root, service)
+	id, err := verifiedExecTarget(service)
 	if err != nil {
 		return 1, err
 	}

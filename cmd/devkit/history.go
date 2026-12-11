@@ -8,9 +8,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode"
 )
 
 // The history is an append-only log of what devkit changed on this host: previews started, stopped
@@ -105,17 +107,103 @@ func noted(action, preview string, err error) error {
 	return err
 }
 
+var (
+	historyContainer = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,254}$`)
+	historyVM        = regexp.MustCompile(`^[\pL\pN._][\pL\pN\pM._ +()'-]{0,254}$`)
+)
+
+func historyCheckout(path string) bool {
+	return filepath.IsAbs(path) && filepath.Clean(path) == path && strings.IndexFunc(path, unicode.IsControl) < 0
+}
+
+// Failed commands can carry unchecked arguments in both Action and Preview.
+// Use the same allowlist before writing a failure and when projecting old logs.
+// Target historically occupies Preview even for non-preview actions.
+func historyMetadata(e event) event {
+	e.Detail = ""
+	switch e.By {
+	case "cli", "dashboard", "auto":
+	default:
+		e.By = "other"
+	}
+	if !historyCheckout(e.Worktree) {
+		e.Worktree = ""
+	}
+	target := e.Preview
+	valid := false
+	switch e.Action {
+	case "live", "review", "start", "stop", "destroy", "publish", "rebuild", "share", "extend", "expire", "unshare":
+		valid = previewID.MatchString(target)
+	case "document-save":
+		valid = validDocumentPath(target, true) && strings.IndexFunc(target, unicode.IsControl) < 0
+	case "git credentials bind", "git credentials unbind":
+		valid = historyCheckout(target)
+	case "project-create", "github-create", "github-push":
+		valid = projectSlug.MatchString(target)
+	case "container-start", "container-stop":
+		valid = historyContainer.MatchString(target)
+	case "vm-start", "vm-stop", "vm-restart", "vm-cleanup", "vm-purge":
+		valid = len(target) <= 255 && strings.TrimSpace(target) == target && historyVM.MatchString(target)
+	case "agents skills install", "agents skills repair", "agents-install", "agents-repair":
+		valid = target == "codex" || target == "claude" || target == "both"
+	case "integration configure", "integration rotate-token":
+		valid = vaultSegment.MatchString(target)
+	case "vault backup", "vault restore":
+		valid = restoreIDPattern.MatchString(target)
+	case "vault restore rollback":
+		valid = restoreOperationPattern.MatchString(target)
+	case "vault update":
+		valid = pinnedVaultImage.MatchString(target)
+	case "vault migrate":
+		valid = target == "dns" || target == "session" || target == "share"
+	case "gc", "prune", "sweep", "unshare --expired", "setup", "dns", "proxy up", "pair", "git-fetch", "git-sync", "git-push":
+		// No target argument.
+	default:
+		e.Action = "other"
+	}
+	if !valid {
+		e.Preview = ""
+	}
+	return e
+}
+
+// A userError can interpolate untrusted data. Keep only approved messages,
+// never the surrounding text of a wrapped error.
+func failureSummary(preview string, err error) string {
+	var command *commandError
+	if errors.As(err, &command) {
+		return command.Error()
+	}
+	var message userError
+	if errors.As(err, &message) {
+		switch message {
+		case "No saved preview configuration in this repository.",
+			"Use an exact preview ID.",
+			"Owning repository is unavailable.",
+			"Cleanup selection is unavailable.",
+			"Cleanup stopped after a failure; inspect per-target outcomes.",
+			"Share cleanup failed; external resources may remain.":
+			return message.Error()
+		}
+		if previewID.MatchString(preview) {
+			switch message.Error() {
+			case "Preview " + preview + " is gone.", "Preview " + preview + " is not running; start it first.":
+				return message.Error()
+			}
+		}
+	}
+	return "Operation failed."
+}
+
 // failed records a command that ended with an error.
 func failed(action, preview string, err error) {
-	detail := err.Error()
-	if len(detail) > 400 {
-		detail = detail[:400] + "…"
-	}
 	worktree := ""
 	if preview == "" {
 		worktree, _ = os.Getwd()
 	}
-	record(event{Action: action, Preview: preview, Worktree: worktree, Detail: detail})
+	e := historyMetadata(event{Action: action, Preview: preview, Worktree: worktree, By: actor})
+	e.Detail = failureSummary(e.Preview, err)
+	record(e)
 }
 
 // readHistory returns the most recent events, newest first, optionally only those of one preview.

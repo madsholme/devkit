@@ -124,6 +124,7 @@ func TestGitActionsRevalidateMembershipWithoutDocker(t *testing.T) {
 	a, _, _ := originFixture(t)
 	projectHost(t, a.temp)
 	swap(t, &dockerContainers, func() ([]container, error) { return nil, errors.New("offline") })
+	swap(t, &hostContainers, func(context.Context) ([]container, error) { return nil, errors.New("offline") })
 	for _, action := range []string{"fetch", "sync", "push"} {
 		p, err := planAction(actionRequest{Action: "git-" + action, Worktree: a.root})
 		if err != nil || p.dir != a.root || strings.Join(p.args, " ") != "git "+action+" --dashboard" {

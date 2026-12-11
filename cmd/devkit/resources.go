@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -48,13 +49,12 @@ type containerUsage struct {
 }
 
 type processUsage struct {
-	PID     int     `json:"pid"`
-	Name    string  `json:"name"`
-	Command string  `json:"command"`
-	RSS     uint64  `json:"rss"`
-	User    string  `json:"user"`
-	CPU     float64 `json:"cpu"`
-	uid     uint32
+	PID  int     `json:"pid"`
+	Name string  `json:"name"`
+	RSS  uint64  `json:"rss"`
+	User string  `json:"user"`
+	CPU  float64 `json:"cpu"`
+	uid  uint32
 }
 
 // resources samples host and container usage every few seconds, keeping a short history in memory.
@@ -173,23 +173,30 @@ func percent(value string) float64 {
 }
 
 func sampleContainers() ([]containerUsage, error) {
-	managed, err := dockerContainers()
+	ctx, cancel := context.WithTimeout(context.Background(), sampleInterval)
+	defer cancel()
+	containers, err := hostContainers(ctx)
 	if err != nil {
 		return nil, err
 	}
 	labels := map[string]map[string]string{}
-	for _, c := range managed {
-		labels[strings.TrimPrefix(c.Name, "/")] = c.Config.Labels
+	for _, c := range containers {
+		if c.Config.Labels[managedLabel] == "true" {
+			labels[strings.TrimPrefix(c.Name, "/")] = c.Config.Labels
+		}
 	}
-	out, err := capture("docker", "stats", "--no-stream", "--format", "{{json .}}")
+	out, err := dashboardCommand(ctx, dashboardBatchLimit, "docker", "stats", "--no-stream", "--format", "{{json .}}")
 	if err != nil {
 		return nil, err
 	}
 	rows := []containerUsage{}
 	for _, line := range strings.Split(out, "\n") {
 		var d struct{ Name, CPUPerc, MemUsage, MemPerc, NetIO, BlockIO, PIDs string }
-		if line == "" || json.Unmarshal([]byte(line), &d) != nil {
+		if line == "" {
 			continue
+		}
+		if json.Unmarshal([]byte(line), &d) != nil || d.Name == "" {
+			return nil, fail("Invalid Docker stats response.")
 		}
 		l := labels[d.Name]
 		mem, _, _ := strings.Cut(d.MemUsage, " / ")
@@ -214,10 +221,9 @@ func (r *resources) sampleProcesses(limit int) []processUsage {
 		}
 		dir := filepath.Join("/proc", entry.Name())
 		stat, err1 := os.ReadFile(filepath.Join(dir, "stat"))
-		cmdline, err2 := os.ReadFile(filepath.Join(dir, "cmdline"))
-		statm, err3 := os.ReadFile(filepath.Join(dir, "statm"))
-		info, err4 := os.Stat(dir)
-		if err1 != nil || err2 != nil || err3 != nil || err4 != nil {
+		statm, err2 := os.ReadFile(filepath.Join(dir, "statm"))
+		info, err3 := os.Stat(dir)
+		if err1 != nil || err2 != nil || err3 != nil {
 			continue // The process exited while we looked.
 		}
 		text := string(stat)
@@ -232,14 +238,7 @@ func (r *resources) sampleProcesses(limit int) []processUsage {
 		times[pid] = utime + stime
 		resident, _ := strconv.ParseUint(memFields[1], 10, 64)
 		name := text[open+1 : close]
-		command := strings.TrimSpace(strings.ReplaceAll(string(cmdline), "\x00", " "))
-		if runes := []rune(command); len(runes) > 200 {
-			command = string(runes[:200])
-		}
-		if command == "" {
-			command = "[" + name + "]"
-		}
-		rows = append(rows, processUsage{PID: pid, Name: name, Command: command, RSS: resident * page,
+		rows = append(rows, processUsage{PID: pid, Name: name, RSS: resident * page,
 			uid: info.Sys().(*syscall.Stat_t).Uid})
 	}
 	if !r.procClock.IsZero() {

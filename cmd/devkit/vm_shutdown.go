@@ -211,11 +211,11 @@ func stopLiveVM(id string) error {
 	}
 }
 
-func planLiveVMAction(req actionRequest) (plannedAction, error) {
+func planLiveVMAction(ctx context.Context, req actionRequest) (plannedAction, error) {
 	if req.Action != "vm-stop" || req.Confirm != req.VM {
 		return plannedAction{}, fail("Confirm turning off this exact VM.")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	v, err := resolveLiveVM(ctx, req.VM)
 	if err != nil {

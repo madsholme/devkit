@@ -220,7 +220,9 @@ func createProject(opts createProjectOptions) (result error) {
 	if opts.githubOwner != "" {
 		timeout = 2 * time.Minute
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	actionCtx, stop := dashboardActionContext(context.Background())
+	defer stop()
+	ctx, cancel := context.WithTimeout(actionCtx, timeout)
 	defer cancel()
 	author, email, err := creationIdentity(ctx, parent)
 	if err != nil {

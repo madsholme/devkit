@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -61,8 +62,21 @@ func documentVersion(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Exact discovered checkouts only. Folder projects need not have a Git repository.
+type documentCheckoutCheck func(context.Context, string) bool
+
+func cliDocumentCheckout(_ context.Context, root string) bool {
+	return knownGitCheckout(root)
+}
+
 func openDocumentRoot(root string) (*os.File, error) {
+	return openDocumentRootWith(context.Background(), root, cliDocumentCheckout)
+}
+
+// Exact discovered checkouts only. Folder projects need not have a Git repository.
+func openDocumentRootWith(ctx context.Context, root string, registered documentCheckoutCheck) (*os.File, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if !filepath.IsAbs(root) || filepath.Clean(root) != root {
 		return nil, fail("Choose a registered project checkout.")
 	}
@@ -80,7 +94,10 @@ func openDocumentRoot(root string) (*os.File, error) {
 		}
 	}
 	if !known {
-		known = knownGitCheckout(root)
+		known = registered(ctx, root)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	if !known {
 		return nil, fail("This checkout is no longer registered with devkit.")
@@ -142,11 +159,15 @@ func readDocumentAt(dir *os.File, name string) ([]byte, os.FileInfo, error) {
 	return data, info, nil
 }
 func readDocument(root, path string) (documentData, error) {
+	return readDocumentWith(context.Background(), root, path, cliDocumentCheckout)
+}
+
+func readDocumentWith(ctx context.Context, root, path string, registered documentCheckoutCheck) (documentData, error) {
 	result := documentData{documentEntry: documentEntry{Path: path, Editable: validDocumentPath(path, true)}}
 	if !validDocumentPath(path, false) {
 		return result, fail("Choose a Markdown file under docs/ or root README/agent guidance.")
 	}
-	dir, err := openDocumentRoot(root)
+	dir, err := openDocumentRootWith(ctx, root, registered)
 	if err != nil {
 		return result, err
 	}
@@ -163,11 +184,15 @@ func readDocument(root, path string) (documentData, error) {
 	}
 	result.Content = string(data)
 	result.Version = documentVersion(data)
-	return result, nil
+	return result, ctx.Err()
 }
 func listDocuments(root string) (documentList, error) {
+	return listDocumentsWith(context.Background(), root, cliDocumentCheckout)
+}
+
+func listDocumentsWith(ctx context.Context, root string, registered documentCheckoutCheck) (documentList, error) {
 	result := documentList{Files: []documentEntry{}, Warnings: []string{}}
-	dir, err := openDocumentRoot(root)
+	dir, err := openDocumentRootWith(ctx, root, registered)
 	if err != nil {
 		return result, err
 	}
@@ -184,6 +209,9 @@ func listDocuments(root string) (documentList, error) {
 		for {
 			entries, err := folder.ReadDir(128)
 			for _, entry := range entries {
+				if ctx.Err() != nil {
+					return
+				}
 				visited++
 				if visited > 5000 || len(result.Files) >= 1000 {
 					limited = true
@@ -226,6 +254,9 @@ func listDocuments(root string) (documentList, error) {
 		}
 	}
 	walk(dir, "", 0)
+	if err := ctx.Err(); err != nil {
+		return documentList{}, err
+	}
 	sort.Slice(result.Files, func(i, j int) bool { return result.Files[i].Path < result.Files[j].Path })
 	if limited {
 		result.Warnings = append(result.Warnings, "Document listing reached its file, depth or scan limit.")
@@ -353,16 +384,22 @@ func saveDocument(root, path, expected, content string) error {
 	return nil
 }
 func planDocumentSave(req actionRequest) (plannedAction, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), dashboardReadLimit)
+	defer cancel()
+	return planDocumentSaveContext(ctx, req)
+}
+
+func planDocumentSaveContext(ctx context.Context, req actionRequest) (plannedAction, error) {
 	if err := validateDocumentSave(req.Path, req.Expected, req.Content); err != nil {
 		return plannedAction{}, err
 	}
-	dir, err := openDocumentRoot(req.Worktree)
+	dir, err := openDocumentRootWith(ctx, req.Worktree, knownGitCheckoutContext)
 	if err != nil {
 		return plannedAction{}, err
 	}
 	dir.Close()
 	if req.Expected != "new" {
-		data, err := readDocument(req.Worktree, req.Path)
+		data, err := readDocumentWith(ctx, req.Worktree, req.Path, knownGitCheckoutContext)
 		if err != nil {
 			return plannedAction{}, err
 		}

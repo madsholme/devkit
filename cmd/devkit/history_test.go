@@ -77,7 +77,9 @@ func TestHistoryMovesAsideWhenFullAndStillReadsBoth(t *testing.T) {
 func TestStopExpiryAndFailuresAreRecorded(t *testing.T) {
 	freshHistory(t)
 	shareHost(t)
-	newFakeCloudflare(t)
+	cf := newFakeCloudflare(t)
+	cf.tunnels["tun-old"] = tunnel{ID: "tun-old", Name: "devkit-m5-demo-old"}
+	cf.records["dns-old"] = dnsRecord{ID: "dns-old", Name: "demo-old.share.test", Type: "CNAME", Content: "tun-old.cfargotunnel.com", Comment: "devkit share m5"}
 	var rec recorded
 	stubDocker(t, &rec, nil)
 	swap(t, &actor, "auto")

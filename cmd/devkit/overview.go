@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -20,21 +22,29 @@ import (
 )
 
 type worktreeInfo struct {
-	Head      string `json:"head"`
-	Changes   int    `json:"changes"`
-	Upstream  string `json:"upstream"`
-	Ahead     int    `json:"ahead"`
-	Behind    int    `json:"behind"`
-	Subject   string `json:"subject"`
-	Committed *int64 `json:"committed"`
+	StatusUnavailable bool   `json:"status_unavailable,omitempty"`
+	Head              string `json:"head"`
+	Changes           int    `json:"changes"`
+	Upstream          string `json:"upstream"`
+	Ahead             int    `json:"ahead"`
+	Behind            int    `json:"behind"`
+	Subject           string `json:"subject"`
+	Committed         *int64 `json:"committed"`
 }
 
-// worktreeState reads the current commit, uncommitted changes, upstream distance and last commit of one worktree.
-func worktreeState(path string) worktreeInfo {
+func unavailableStatus() worktreeInfo {
+	return worktreeInfo{StatusUnavailable: true, Subject: "Git status unavailable"}
+}
+
+// readWorktreeState reads the current commit, uncommitted changes, upstream distance and last commit of one worktree.
+func readWorktreeState(ctx context.Context, path string) (worktreeInfo, error) {
 	var state worktreeInfo
-	out, err := git(path, "status", "--porcelain=v2", "--branch")
+	out, err := dashboardGit(ctx, path, "status", "--porcelain=v2", "--branch", "--untracked-files=normal", "--ignore-submodules=none")
 	if err != nil {
-		return state
+		return state, err
+	}
+	if !strings.HasPrefix(out, "# branch.oid ") {
+		return state, fail("Incomplete Git status.")
 	}
 	for _, line := range strings.Split(out, "\n") {
 		fields := strings.Fields(line)
@@ -54,24 +64,28 @@ func worktreeState(path string) worktreeInfo {
 		}
 	}
 	if state.Head != "" {
-		if out, err := git(path, "log", "-1", "--format=%ct%x00%s", state.Head); err == nil {
-			committed, subject, _ := strings.Cut(out, "\x00")
-			if t, err := strconv.ParseInt(committed, 10, 64); err == nil {
-				state.Committed, state.Subject = &t, subject
-			}
+		out, err := dashboardGit(ctx, path, "log", "-1", "--format=%ct%x00%s", state.Head)
+		if err != nil {
+			return state, err
 		}
+		committed, subject, ok := strings.Cut(out, "\x00")
+		t, err := strconv.ParseInt(committed, 10, 64)
+		if err != nil || !ok {
+			return state, fail("Incomplete Git commit details.")
+		}
+		state.Committed, state.Subject = &t, subject
 	}
-	return state
+	return state, nil
 }
 
 // commitsBetween counts the commits head has that base lacks; nil if either is unknown.
-func commitsBetween(root, base, head string) *int {
+func commitsBetween(ctx context.Context, root, base, head string) *int {
 	if base == "" || head == "" {
 		return nil
 	}
 	count := 0
 	if base != head {
-		out, err := git(root, "rev-list", "--count", base+".."+head)
+		out, err := dashboardGit(ctx, root, "rev-list", "--count", base+".."+head)
 		if err != nil {
 			return nil
 		}
@@ -84,6 +98,12 @@ func commitsBetween(root, base, head string) *int {
 
 // watchedRepositories finds repositories in the projects directory and harness worktree glob.
 func watchedRepositories() []string {
+	return watchedRepositoriesWith(func(root string) (string, error) {
+		return git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	})
+}
+
+func watchedRepositoriesWith(commonDir func(string) (string, error)) []string {
 	cfg, err := loadHostConfig()
 	if err != nil {
 		return nil
@@ -99,7 +119,7 @@ func watchedRepositories() []string {
 	for _, tree := range trees {
 		tree = resolve(expandHome(tree))
 		if _, err := os.Stat(filepath.Join(tree, ".git")); err == nil {
-			if common, err := git(tree, "rev-parse", "--path-format=absolute", "--git-common-dir"); err == nil {
+			if common, err := commonDir(tree); err == nil {
 				found = append(found, common)
 			}
 		}
@@ -165,6 +185,7 @@ type repositoryRow struct {
 }
 
 type overviewData struct {
+	Warnings     []string        `json:"warnings,omitempty"`
 	Previews     []*preview      `json:"previews"`
 	Repositories []repositoryRow `json:"repositories"`
 	Host         any             `json:"host"`
@@ -186,8 +207,9 @@ func startedAt(state containerState) *string {
 }
 
 // overview gathers everything the web overview shows, read live from Docker labels and Git.
-func overview() (overviewData, error) {
-	containers, err := dockerContainers()
+func (d *dashboardReads) overview(ctx context.Context) (overviewData, error) {
+	rows, err := d.host(ctx)
+	containers := managedContainers(rows)
 	if err != nil {
 		return overviewData{}, err
 	}
@@ -226,21 +248,35 @@ func overview() (overviewData, error) {
 			commons[p.Repository] = true
 		}
 	}
-	for _, common := range watchedRepositories() {
+	incomplete := false
+	for _, common := range watchedRepositoriesWith(func(root string) (string, error) {
+		path, err := d.common(ctx, root)
+		incomplete = incomplete || err != nil
+		return path, err
+	}) {
 		commons[common] = true
 	}
 	repos := []repositoryRow{}
 	for _, common := range sortedKeys(commons) {
-		trees, _ := worktreesOf(common)
+		inventory, inventoryErr := d.inventory(ctx, common)
+		incomplete = incomplete || inventoryErr != nil
+		trees := inventory.trees()
+		inventory, inventoryErr = inventory.verifyRegistrations(common)
+		incomplete = incomplete || inventoryErr != nil
 		states := map[string]worktreeInfo{}
 		for _, t := range trees {
-			states[t.Path] = worktreeState(t.Path)
+			state, err := d.state(ctx, t.Path)
+			if err != nil {
+				incomplete = true
+				state = unavailableStatus()
+			}
+			states[t.Path] = state
 		}
 		saved, _ := savedPreviews(common)
 		orphans := []orphan{}
 		for _, name := range sortedKeys(saved) {
 			labels := saved[name]
-			if path, exists, ok := sourceWorktree(labels, trees); ok && !exists {
+			if path, state := gcSourceState(labels, inventory); state == sourceRemoved {
 				orphans = append(orphans, orphan{name, orDefault(labels["devkit.mode"], "?"), path})
 			}
 		}
@@ -259,12 +295,15 @@ func overview() (overviewData, error) {
 			state := states[path]
 			branch, _ := branchOf(trees, path)
 			p.SourceBranch = &branch
+			if state.StatusUnavailable {
+				continue
+			}
 			if p.Mode == "live" {
 				// Live code is the worktree itself; the label only records the start commit.
 				head, changes := state.Head, state.Changes
 				p.Head, p.Changes = &head, &changes
 			} else {
-				p.Behind = commitsBetween(common, p.Commit, state.Head)
+				p.Behind = commitsBetween(ctx, common, p.Commit, state.Head)
 			}
 		}
 		rows := []worktreeRow{}
@@ -292,11 +331,15 @@ func overview() (overviewData, error) {
 		}
 		return a.Name < b.Name
 	})
-	host, err := hostFactsFn()
+	host, err := hostFactsFn(ctx, rows)
 	if err != nil {
 		return overviewData{}, err
 	}
-	return overviewData{list, repos, host}, nil
+	data := overviewData{Previews: list, Repositories: repos, Host: host}
+	if incomplete {
+		data.Warnings = []string{"Some Git checkouts or changes could not be inspected. Refresh to retry."}
+	}
+	return data, ctx.Err()
 }
 
 var certCache = struct {
@@ -310,25 +353,29 @@ type certResult struct {
 	days    *int
 }
 
-// certExpiry returns the notAfter of the certificate served for host, cached for an hour.
-func certExpiry(host string) (string, *int) {
+// certExpiry caches successful probes for an hour. Other readers can still
+// use their own deadlines while this request negotiates TLS.
+func certExpiry(ctx context.Context, host string) (string, *int) {
 	certCache.Lock()
-	defer certCache.Unlock()
-	if cached, ok := certCache.values[host]; ok && time.Since(cached.checked) < time.Hour {
+	cached, ok := certCache.values[host]
+	certCache.Unlock()
+	if ok && time.Since(cached.checked) < time.Hour {
 		return cached.expires, cached.days
 	}
-	result := certResult{checked: time.Now()}
-	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 3 * time.Second}, "tcp", host+":443", &tls.Config{ServerName: host})
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	dialer := tls.Dialer{Config: &tls.Config{ServerName: host}}
+	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(host, "443"))
 	if err != nil {
-		result.expires = fmt.Sprintf("unavailable (%s)", errorKind(err))
-	} else {
-		notAfter := conn.ConnectionState().PeerCertificates[0].NotAfter.UTC()
-		conn.Close()
-		result.expires = notAfter.Format("Jan _2 15:04:05 2006 GMT")
-		days := int(math.Floor(time.Until(notAfter).Hours() / 24))
-		result.days = &days
+		return fmt.Sprintf("unavailable (%s)", errorKind(err)), nil
 	}
+	notAfter := conn.(*tls.Conn).ConnectionState().PeerCertificates[0].NotAfter.UTC()
+	conn.Close()
+	days := int(math.Floor(time.Until(notAfter).Hours() / 24))
+	result := certResult{checked: time.Now(), expires: notAfter.Format("Jan _2 15:04:05 2006 GMT"), days: &days}
+	certCache.Lock()
 	certCache.values[host] = result
+	certCache.Unlock()
 	return result.expires, result.days
 }
 
@@ -353,12 +400,21 @@ type serviceStatus struct {
 
 // harnessStatus reports whether the harness answers at its local URL; any HTTP response counts as up.
 func harnessStatus(h harnessConfig, dom string) serviceStatus {
+	return harnessStatusContext(context.Background(), h, dom)
+}
+
+func harnessStatusContext(ctx context.Context, h harnessConfig, dom string) serviceStatus {
 	status := serviceStatus{Name: h.Name, Status: "up", Detail: h.URL}
 	if h.Host != "" {
 		status.URL = "https://" + h.Host + "." + dom
 	}
 	client := http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get(h.URL)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.URL, nil)
+	if err != nil {
+		status.Status, status.Detail = "down", errorKind(err)
+		return status
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		status.Status, status.Detail = "down", errorKind(err)
 		return status
@@ -367,22 +423,19 @@ func harnessStatus(h harnessConfig, dom string) serviceStatus {
 	return status
 }
 
-// proxyStatus reports the Traefik container of the devkit-proxy Compose project.
-func proxyStatus() serviceStatus {
-	ids, err := capture("docker", "ps", "-aq", "--filter", "label=com.docker.compose.project="+proxyProject)
-	fields := strings.Fields(ids)
-	if err != nil || len(fields) == 0 {
-		return serviceStatus{Name: "Traefik", Status: "down", Detail: "no " + proxyProject + " container"}
+// Use the overview inventory for the proxy as well as the host-wide count.
+func proxyStatus(rows []container) serviceStatus {
+	for _, c := range rows {
+		if c.Config.Labels["com.docker.compose.project"] != proxyProject {
+			continue
+		}
+		status := containerStatus(c.State)
+		if status == "running" || status == "healthy" {
+			return serviceStatus{Name: "Traefik", Status: "up", Detail: status}
+		}
+		return serviceStatus{Name: "Traefik", Status: "down", Detail: status}
 	}
-	containers, err := inspect(fields[0])
-	if err != nil || len(containers) == 0 {
-		return serviceStatus{Name: "Traefik", Status: "down", Detail: "not inspectable"}
-	}
-	status := containerStatus(containers[0].State)
-	if status == "running" || status == "healthy" {
-		return serviceStatus{Name: "Traefik", Status: "up", Detail: status}
-	}
-	return serviceStatus{Name: "Traefik", Status: "down", Detail: status}
+	return serviceStatus{Name: "Traefik", Status: "down", Detail: "no " + proxyProject + " container"}
 }
 
 type hostInfo struct {
@@ -403,25 +456,31 @@ type diskRow struct {
 	Reclaimable string `json:"reclaimable"`
 }
 
-var hostFactsFn = func() (any, error) {
+var hostFactsFn = func(ctx context.Context, rows []container) (any, error) {
 	dom, err := domain()
 	if err != nil {
 		return nil, err
 	}
-	out, err := capture("docker", "system", "df", "--format", "{{json .}}")
+	out, err := dashboardCommand(ctx, dashboardBatchLimit, "docker", "system", "df", "--format", "{{json .}}")
 	if err != nil {
 		return nil, err
 	}
 	disk := []diskRow{}
 	for _, line := range strings.Split(out, "\n") {
-		var d struct{ Type, Size, Reclaimable string }
-		if line != "" && json.Unmarshal([]byte(line), &d) == nil {
-			disk = append(disk, diskRow{d.Type, d.Size, d.Reclaimable})
+		if line == "" {
+			continue
 		}
+		var d diskRow
+		if json.Unmarshal([]byte(line), &d) != nil || d.Type == "" || d.Size == "" {
+			return nil, fail("Invalid Docker disk usage response.")
+		}
+		disk = append(disk, d)
 	}
-	running, err := capture("docker", "ps", "-q")
-	if err != nil {
-		return nil, err
+	running := 0
+	for _, c := range rows {
+		if c.State.Running {
+			running++
+		}
 	}
 	cfg, err := loadHostConfig()
 	if err != nil {
@@ -429,89 +488,121 @@ var hostFactsFn = func() (any, error) {
 	}
 	services := []serviceStatus{}
 	if cfg.Harness != nil && cfg.Harness.URL != "" {
-		services = append(services, harnessStatus(*cfg.Harness, dom))
+		services = append(services, harnessStatusContext(ctx, *cfg.Harness, dom))
 	}
-	services = append(services, proxyStatus())
-	expires, days := certExpiry("devkit." + dom)
+	services = append(services, proxyStatus(rows))
+	expires, days := certExpiry(ctx, "devkit."+dom)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	name := cfg.Name
 	if name == "" {
 		name, _ = os.Hostname()
 	}
 	version, commit := buildVersion()
 	return hostInfo{Name: name, Version: version, Commit: commit, Domain: dom, CertificateExpires: expires, CertificateDays: days,
-		Services: services, RunningContainers: len(strings.Fields(running)), Disk: disk}, nil
+		Services: services, RunningContainers: running, Disk: disk}, nil
 }
 
 var serviceName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 
-// previewContainer returns the container ID of a preview's service, its web service by default ("" service).
-var previewContainer = func(name string, svc *string) (string, error) {
-	if !previewID.MatchString(name) {
-		return "", fail("Use an exact preview ID.")
-	}
-	if svc != nil && !serviceName.MatchString(*svc) {
-		return "", fail("Use an exact Compose service name.")
-	}
-	containers, err := containersFor(name)
-	if err != nil {
-		return "", err
-	}
-	for _, c := range containers {
-		labels := c.Config.Labels
-		if (svc != nil && labels["com.docker.compose.service"] == *svc) || (svc == nil && isWeb(labels)) {
-			return c.ID, nil
+// Neither inspection nor logs may use cached inventory or resolve a Docker
+// name in place of the requested ID. Both consume the same fresh inspection.
+func dashboardContainer(parent context.Context, query url.Values) (container, error) {
+	ctx, cancel := context.WithTimeout(parent, dashboardReadLimit)
+	defer cancel()
+	if target := query.Get("container"); target != "" {
+		if !fullContainerID.MatchString(target) {
+			return container{}, fail("Use a full registered container ID.")
 		}
+		c, err := registeredContainer(ctx, target)
+		if err != nil {
+			return container{}, err
+		}
+		if c.ID != target || ctx.Err() != nil {
+			return container{}, fail("Cannot verify registered container identity.")
+		}
+		return c, nil
 	}
-	which := "web"
-	if svc != nil {
-		which = *svc
-	}
-	return "", fail("No %s container for that preview.", which)
+	return previewContainer(ctx, query.Get("preview"), optional(query, "service"))
 }
 
-var secretName = regexp.MustCompile(`(?i)PASS|SECRET|TOKEN|KEY|CREDENTIAL|PRIVATE|DSN|DATABASE_URL`)
+func previewContainer(ctx context.Context, name string, svc *string) (container, error) {
+	if !previewID.MatchString(name) {
+		return container{}, fail("Use an exact preview ID.")
+	}
+	service := ""
+	if svc != nil {
+		if !serviceName.MatchString(*svc) {
+			return container{}, fail("Use an exact Compose service name.")
+		}
+		service = *svc
+	}
+	rows, err := hostContainers(ctx)
+	if err != nil || ctx.Err() != nil {
+		return container{}, fail("Preview inventory unavailable.")
+	}
+	var target observedPreviewTarget
+	ids := make(map[string]int, len(rows))
+	for _, c := range rows {
+		ids[c.ID]++
+		labels := c.Config.Labels
+		if labels[managedLabel] != "true" || labels["devkit.preview"] != name || labels["devkit.service"] == "share" {
+			continue
+		}
+		// A unique service does not establish ownership if two clones or
+		// different preview modes claim the same preview name.
+		repo, mode := labels["devkit.repository"], labels["devkit.mode"]
+		if strings.TrimSpace(repo) == "" || (mode != "live" && mode != "review") ||
+			!fullContainerID.MatchString(c.ID) || !serviceName.MatchString(labels["com.docker.compose.service"]) ||
+			(target.CommonDir != "" && (target.CommonDir != repo || target.Mode != mode)) {
+			return container{}, fail("Preview has conflicting or incomplete container identity.")
+		}
+		target.CommonDir, target.Mode = repo, mode
+		target.Containers = append(target.Containers, c)
+	}
+	c, err := selectObservedService(target, service)
+	if err != nil || ids[c.ID] != 1 {
+		return container{}, fail("No unique container for that preview service.")
+	}
+	return c, nil
+}
+
+var (
+	simpleEnvValue = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,252}$`)
+	simpleTimezone = regexp.MustCompile(`^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+){0,2}$`)
+)
+
+func safeDiagnosticEnv(key, value string) bool {
+	switch key {
+	case "MODE", "DB_HOST":
+		return simpleEnvValue.MatchString(value)
+	case "TZ":
+		return len(value) <= 128 && simpleTimezone.MatchString(value)
+	}
+	return false
+}
 
 type envVar struct {
 	Name  string `json:"name"`
 	Value string `json:"value"`
 }
 
-// containerDetails returns a readable subset of docker inspect for one preview container;
-// secret-looking environment values are masked.
-func containerDetails(name string, svc *string) (map[string]any, error) {
-	id, err := previewContainer(name, svc)
-	if err != nil {
-		return nil, err
-	}
-	containers, err := inspect(id)
-	if err != nil {
-		return nil, err
-	}
-	if len(containers) == 0 {
-		return nil, fail("Container %s is gone.", id)
-	}
-	return containerDetailsView(containers[0]), nil
-}
-
 func containerDetailsView(c container) map[string]any {
 	env := []envVar{}
 	for _, item := range c.Config.Env {
 		key, value, _ := strings.Cut(item, "=")
-		if secretName.MatchString(key) && value != "" {
+		if value != "" && !safeDiagnosticEnv(key, value) {
 			value = "••••••"
 		}
 		env = append(env, envVar{key, value})
 	}
 	sort.SliceStable(env, func(i, j int) bool { return env[i].Name < env[j].Name })
-	health := map[string]any{"status": nil, "failing_streak": nil, "test": []string{}, "last_output": "", "last_exit": nil}
-	if c.Config.Healthcheck != nil && c.Config.Healthcheck.Test != nil {
-		health["test"] = c.Config.Healthcheck.Test
-	}
+	health := map[string]any{"status": nil, "failing_streak": nil, "last_exit": nil}
 	if h := c.State.Health; h != nil {
 		health["status"], health["failing_streak"] = h.Status, h.FailingStreak
 		if len(h.Log) > 0 {
-			last := h.Log[len(h.Log)-1]
-			health["last_output"], health["last_exit"] = strings.TrimSpace(last.Output), last.ExitCode
+			health["last_exit"] = h.Log[len(h.Log)-1].ExitCode
 		}
 	}
 	networks := []map[string]any{}
@@ -523,10 +614,6 @@ func containerDetailsView(c container) map[string]any {
 	for _, m := range c.Mounts {
 		mounts = append(mounts, map[string]any{"type": m.Type, "source": orDefault(m.Name, m.Source),
 			"destination": m.Destination, "rw": m.RW})
-	}
-	labels := c.Config.Labels
-	if labels == nil {
-		labels = map[string]string{}
 	}
 	return map[string]any{
 		"name":           strings.TrimPrefix(c.Name, "/"),
@@ -542,14 +629,11 @@ func containerDetailsView(c container) map[string]any {
 		"restart_policy": orDefault(c.HostConfig.RestartPolicy.Name, "no"),
 		"user":           orDefault(c.Config.User, "(image default)"),
 		"working_dir":    c.Config.WorkingDir,
-		"entrypoint":     nonNil(c.Config.Entrypoint),
-		"command":        nonNil(c.Config.Cmd),
 		"health":         health,
 		"ports":          containerPorts(c),
 		"networks":       networks,
 		"mounts":         mounts,
 		"env":            env,
-		"labels":         labels,
 	}
 }
 

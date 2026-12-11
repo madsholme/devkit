@@ -138,11 +138,18 @@ func validSession(secret []byte, hash, value string, now time.Time) bool {
 	if !ok || hash == "" || !hmac.Equal([]byte(mac), []byte(sign(secret, payload, hash))) {
 		return false
 	}
+	return now.Before(sessionExpiry(value))
+}
+
+// sessionExpiry reads the deadline only. Authenticate the cookie before
+// using it to authorize any work, including long-lived log streams.
+func sessionExpiry(value string) time.Time {
+	payload, _, _ := strings.Cut(value, ".")
 	raw, err := b64.DecodeString(payload)
 	if err != nil || len(raw) < 8 {
-		return false
+		return time.Time{}
 	}
-	return now.Unix() < int64(binary.BigEndian.Uint64(raw[:8]))
+	return time.Unix(int64(binary.BigEndian.Uint64(raw[:8])), 0)
 }
 
 // signedIn reports whether the request carries a valid session for the current password.

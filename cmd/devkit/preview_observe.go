@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"sort"
-	"strings"
 	"time"
 )
 
@@ -21,7 +20,7 @@ var observationCommand = func(ctx context.Context, args ...string) (string, erro
 	if err := cmd.Run(); err != nil || out.overflow {
 		return "", fail("Observation unavailable.")
 	}
-	return strings.TrimSpace(out.String()), nil
+	return commandOutput(cmd.Args, out.String()), nil
 }
 var observeRepository = func(ctx context.Context) (string, string, error) {
 	cwd, err := os.Getwd()

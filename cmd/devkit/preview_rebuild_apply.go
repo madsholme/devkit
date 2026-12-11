@@ -135,6 +135,13 @@ func writeRebuildCandidate(op rebuildOperation) (string, error) {
 	}
 	return path, writePrivate(path, b)
 }
+
+// The slug is only for readability. Hash the original service name so case,
+// punctuation and truncation cannot silently redirect another service's pin.
+func rebuildTag(preview, nonce, service string) string {
+	return "devkit-rebuild/" + preview + ":" + nonce + "-" + slug(service, 40) + "-" + digest(service)[:16]
+}
+
 func applyRebuild(op *rebuildOperation, recovery bool) error {
 	failed := func(message string) error {
 		op.Phase = "failed"
@@ -156,6 +163,8 @@ func applyRebuild(op *rebuildOperation, recovery bool) error {
 		if _, err := rand.Read(nonce); err != nil {
 			return fail("Cannot allocate operation identity")
 		}
+		operation := hex.EncodeToString(nonce)
+		tags := map[string]bool{}
 		for name, v := range object(candidate, "services") {
 			service := asObject(v)
 			if truthy(service["build"]) {
@@ -164,7 +173,12 @@ func applyRebuild(op *rebuildOperation, recovery bool) error {
 				if truthy(build["tags"]) || truthy(build["cache_to"]) || truthy(build["ssh"]) {
 					return fail("Build tags, cache exports or SSH forwarding need separate preparation.")
 				}
-				service["image"] = "devkit-rebuild/" + op.Preview + ":" + hex.EncodeToString(nonce) + "-" + slug(name, 40)
+				tag := rebuildTag(op.Preview, operation, name)
+				if tags[tag] {
+					return fail("Cannot stage distinct image tags for every build service.")
+				}
+				tags[tag] = true
+				service["image"] = tag
 			} else {
 				if op.Images[name] == "" {
 					return fail("Existing image identity unavailable")

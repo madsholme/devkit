@@ -84,6 +84,9 @@ def main():
             else:raise AssertionError('server did not start')
             assert rows[0]['registered'] and rows[0]['project']=='example' and rows[0]['actions']==['stop'],rows
             assert request('/api/projects')['projects'][0]['main']['containers'][0]['id']==cid
+            for endpoint in ['container?', 'logs?', 'logs?follow=1&']:
+                reject('/api/'+endpoint+'container='+cid,anonymous=True,code=401)
+            request('/api/login',{'password':password})
             details=request('/api/container?container='+cid)
             assert 'fixture-only-secret' not in json.dumps(details)
             assert 'registration-proof' in request('/api/logs?container='+cid,text=True)
@@ -92,12 +95,12 @@ def main():
             recipe.write_text(json.dumps({'project':'example'}))
             reject('/api/container?container='+cid)
             reject('/api/logs?container='+cid)
+            reject('/api/logs?follow=1&container='+cid)
             recipe.write_text(json.dumps(registration))
             stop={'action':'container-stop','container':cid,'confirm':cid}
             start={'action':'container-start','container':cid}
             reject('/api/action',start,anonymous=True,code=401)
             reject('/api/action',stop,anonymous=True,code=401)
-            request('/api/login',{'password':password})
             reject('/api/action',{'action':'container-stop','container':cid})
             def act(body):
                 job=request('/api/action',body)

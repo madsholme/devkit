@@ -1,15 +1,16 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
+	"syscall"
 	"time"
 )
 
@@ -42,26 +43,31 @@ type actionRequest struct {
 
 // plannedAction is a checked request: the devkit arguments, where to run them and what they lock.
 type plannedAction struct {
-	stdin  string
-	args   []string
-	dir    string
-	target string
-	title  string
+	timeout time.Duration
+	stdin   string
+	args    []string
+	dir     string
+	target  string
+	title   string
 }
 
 // knownRepos maps repositories from previews, project roots and harness worktrees to their checkouts.
 func knownRepos(containers []container) map[string][]worktree {
+	return knownReposWith(containers, watchedRepositories(), worktreesOf)
+}
+
+func knownReposWith(containers []container, watched []string, trees func(string) ([]worktree, error)) map[string][]worktree {
 	repos := map[string][]worktree{}
 	for _, c := range containers {
 		if common := c.Config.Labels["devkit.repository"]; common != "" {
 			repos[common] = nil
 		}
 	}
-	for _, common := range watchedRepositories() {
+	for _, common := range watched {
 		repos[common] = nil
 	}
 	for common := range repos {
-		repos[common], _ = worktreesOf(common)
+		repos[common], _ = trees(common)
 	}
 	return repos
 }
@@ -78,31 +84,35 @@ func repoDir(trees []worktree, preferred string) string {
 	return ""
 }
 
-func planAction(req actionRequest) (plannedAction, error) {
+func planActionContext(ctx context.Context, req actionRequest) (plannedAction, error) {
 	if req.Action == "document-save" {
-		return planDocumentSave(req)
+		return planDocumentSaveContext(ctx, req)
 	}
 	if req.Action == "project-create" {
 		return planProjectCreate(req)
 	}
 	if req.Action == "container-start" {
-		return planContainerStart(req)
+		return planContainerStart(ctx, req)
 	}
 	if req.Action == "container-stop" {
-		return planContainerStop(req)
+		return planContainerStop(ctx, req)
 	}
 	if strings.HasPrefix(req.Action, "git-") {
-		return planGitAction(req)
+		return planGitAction(ctx, req)
 	}
 	if strings.HasPrefix(req.Action, "vm-") {
-		return planVMAction(req)
+		return planVMAction(ctx, req)
 	}
 
-	containers, err := dockerContainers()
+	rows, err := hostContainers(ctx)
+	containers := managedContainers(rows)
 	if err != nil {
 		return plannedAction{}, err
 	}
-	repos := knownRepos(containers)
+	repos := freshDashboardRepos(ctx, containers)
+	if ctx.Err() != nil {
+		return plannedAction{}, ctx.Err()
+	}
 	switch req.Action {
 	case "start", "stop", "destroy", "share", "unshare":
 		if !previewID.MatchString(req.Preview) {
@@ -129,6 +139,8 @@ func planAction(req actionRequest) (plannedAction, error) {
 		p := plannedAction{args: []string{req.Action, req.Preview}, dir: dir, target: "preview " + req.Preview,
 			title: verb + " " + req.Preview}
 		switch req.Action {
+		case "start":
+			p.allowHealthWait(containers, req.Preview)
 		case "destroy":
 			// The page confirms with a click and sends the preview ID; a stray request without it is refused.
 			if req.Confirm != req.Preview {
@@ -157,6 +169,7 @@ func planAction(req actionRequest) (plannedAction, error) {
 				}
 				p := plannedAction{args: []string{req.Action}, dir: req.Worktree, target: "worktree " + req.Worktree,
 					title: req.Action + " " + filepath.Base(req.Worktree)}
+				p.allowHealthWait(containers, "")
 				if req.Action == "review" {
 					p.args = append(p.args, "HEAD")
 				}
@@ -179,39 +192,38 @@ func planAction(req actionRequest) (plannedAction, error) {
 	return plannedAction{}, fail("Unknown action %q.", req.Action)
 }
 
-// job is one running or finished action; its output grows while it runs.
-type job struct {
-	ID       string    `json:"id"`
-	Title    string    `json:"title"`
-	Started  time.Time `json:"started"`
-	Done     bool      `json:"done"`
-	OK       bool      `json:"ok"`
-	mu       sync.Mutex
-	output   bytes.Buffer
-	finished time.Time
-	target   string
+var jobTimeout = 30 * time.Minute
+
+// Compose may reuse saved labels even if the checkout's recipe has changed.
+// Give a long health check its declared wait plus time for CLI setup and exit.
+// VM restart (two 600s steps) and native stops fit within the default budget.
+func (p *plannedAction) allowHealthWait(containers []container, preview string) {
+	allow := func(value string) {
+		if seconds, err := strconv.ParseUint(value, 10, 32); err == nil && seconds > 0 {
+			p.timeout = max(p.timeout, time.Duration(seconds)*time.Second+time.Minute)
+		}
+	}
+	if preview == "" && isFile(configFile(p.dir)) {
+		if cfg, err := loadConfig(p.dir); err == nil && cfg.WaitTimeout != nil {
+			allow(fmt.Sprint(cfg.WaitTimeout))
+		}
+	}
+	for _, c := range containers {
+		l := c.Config.Labels
+		if (preview != "" && l["devkit.preview"] == preview) || (preview == "" && l["devkit.worktree"] == p.dir) {
+			allow(l["devkit.wait-timeout"])
+		}
+	}
 }
 
-func (j *job) Write(p []byte) (int, error) {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	return j.output.Write(p)
-}
-
-// since returns the output after offset, and whether the job has finished.
-func (j *job) since(offset int) (string, int, bool, bool) {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	data := j.output.Bytes()
-	offset = min(max(offset, 0), len(data))
-	return string(data[offset:]), len(data), j.Done, j.OK
-}
-
-type jobs struct {
-	after func(plannedAction)
-	mu    sync.Mutex
-	list  map[string]*job
-	next  int
+// Inside a dashboard CLI child, pass termination through to commands that
+// manage their own process groups. Their adapters cancel and reap those groups
+// before releasing lifecycle locks. A normal CLI invocation keeps its signals.
+func dashboardActionContext(parent context.Context) (context.Context, context.CancelFunc) {
+	if os.Getenv("DEVKIT_BY") == "dashboard" {
+		return signal.NotifyContext(parent, syscall.SIGTERM)
+	}
+	return context.WithCancel(parent)
 }
 
 // runAction is how a job executes; tests replace it.
@@ -220,57 +232,100 @@ var runAction = func(p plannedAction, out *job) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(self, p.args...)
+	ctx, cancel := context.WithTimeout(context.Background(), max(jobTimeout, p.timeout))
+	defer cancel()
+	cmd := exec.CommandContext(ctx, self, p.args...)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = p.dir, out, out
 	cmd.Stdin = strings.NewReader(p.stdin)
 	cmd.Env = withEnv(os.Environ(), map[string]string{"DEVKIT_BY": "dashboard"})
-	return cmd.Run()
+	return runJobCommand(ctx, cmd)
 }
 
-// start runs a planned action unless another job is already working on the same target.
-func (s *jobs) start(p plannedAction) (*job, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for id, j := range s.list {
-		j.mu.Lock()
-		busy, old := !j.Done && j.target == p.target, j.Done && time.Since(j.finished) > time.Hour
-		j.mu.Unlock()
-		if busy {
-			return nil, fail("%s is busy: %s is still running.", p.target, j.Title)
+// waitJobExit observes the Linux child without reaping it. Its PID (also
+// our private process group ID) cannot be reused until cmd.Wait below.
+func waitJobExit(pid int) error {
+	const pPID = 1 // waitid(P_PID, ...)
+	for {
+		_, _, errno := syscall.Syscall6(syscall.SYS_WAITID, pPID, uintptr(pid), 0, syscall.WEXITED|syscall.WNOWAIT, 0, 0)
+		if errno == syscall.EINTR {
+			continue
 		}
-		if old {
-			delete(s.list, id)
+		if errno != 0 {
+			return errno
 		}
+		return nil
 	}
-	s.next++
-	j := &job{ID: strconv.Itoa(s.next), Title: p.title, Started: time.Now(), target: p.target}
-	s.list[j.ID] = j
-	fmt.Fprintf(j, "$ devkit %s\n", strings.Join(p.args, " "))
-	go func() {
-		err := runAction(p, j)
-		if s.after != nil {
-			s.after(p)
-		}
-		j.mu.Lock()
-		j.Done, j.OK, j.finished = true, err == nil, time.Now()
-		j.mu.Unlock()
-		if err != nil {
-			fmt.Fprintf(j, "\n%v\n", err)
-		}
-	}()
-	return j, nil
 }
 
-func (s *jobs) get(id string) *job {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.list[id]
+// Own the combined output pipe so a helper keeping it open cannot outlive
+// cmd.Wait's I/O deadline and continue working under an unlocked target.
+func runJobCommand(ctx context.Context, cmd *exec.Cmd) error {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = nil            // only signal the group while the leader's PID is pinned
+	cmd.WaitDelay = time.Second // CommandContext's fallback if the leader ignores TERM
+	out := cmd.Stdout
+	if out == nil {
+		out = io.Discard
+	}
+	cmd.Stdout = nil
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	cmd.Stderr = cmd.Stdout
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		_, _ = io.Copy(out, pipe)
+	}()
+	pid := cmd.Process.Pid
+	exited := make(chan error, 1)
+	go func() { exited <- waitJobExit(pid) }()
+	select {
+	case err = <-exited:
+	case <-ctx.Done():
+		_ = syscall.Kill(-pid, syscall.SIGTERM)
+		err = <-exited
+	}
+
+	// Give pending output time to drain. A still-open pipe after the leader
+	// exits indicates an inherited writer, including shells ignoring TERM.
+	incomplete := false
+	if err == nil {
+		select {
+		case <-drained:
+		case <-time.After(100 * time.Millisecond):
+			incomplete = true
+			_ = syscall.Kill(-pid, syscall.SIGTERM)
+			select {
+			case <-drained:
+			case <-time.After(time.Second):
+			}
+		}
+		// Only the job group. Managed guests run outside it. Never issue
+		// Docker or VM stop commands or signal a discovered resource PID.
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+	}
+	if err != nil || incomplete {
+		// A detached process can hold a copy of the writer. Close only our
+		// reader, and finish the copy before Wait closes its pipe handles.
+		_ = pipe.Close()
+	}
+	<-drained
+	waitErr := cmd.Wait()
+	if ctx.Err() != nil || incomplete || err != nil {
+		return fail("Dashboard action timed out or left a helper running. Work may be partial. Check the target before retrying.")
+	}
+	return waitErr
 }
 
 // VM targets are opaque server-discovered IDs, never caller-provided scripts/paths.
-func planVMAction(req actionRequest) (plannedAction, error) {
+func planVMAction(ctx context.Context, req actionRequest) (plannedAction, error) {
 	if strings.HasPrefix(req.VM, "live-") {
-		return planLiveVMAction(req)
+		return planLiveVMAction(ctx, req)
 	}
 	action := strings.TrimPrefix(req.Action, "vm-")
 	if action != "start" && action != "stop" && action != "restart" {
@@ -279,7 +334,7 @@ func planVMAction(req actionRequest) (plannedAction, error) {
 	if !strings.HasPrefix(req.VM, "vm-") || len(req.VM) > 80 {
 		return plannedAction{}, fail("Use a configured VM control ID.")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	t, err := resolveVMControl(ctx, req.VM)
 	if err != nil {

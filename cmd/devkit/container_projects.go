@@ -130,7 +130,16 @@ func registeredContainer(ctx context.Context, target string) (container, error) 
 	if err != nil {
 		return container{}, fail("Cannot read container inventory; check Docker access.")
 	}
-	owners, err := existingContainerProjects(rows)
+	owners, err := existingContainerProjectsWith(rows, func(root string) ([]worktree, error) {
+		common, err := dashboardGit(ctx, root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+		if err != nil || !filepath.IsAbs(common) {
+			return nil, fail("Cannot verify project registration.")
+		}
+		return freshDashboardTrees(ctx, common)
+	})
+	if ctx.Err() != nil {
+		return container{}, ctx.Err()
+	}
 	if err != nil {
 		return container{}, err
 	}

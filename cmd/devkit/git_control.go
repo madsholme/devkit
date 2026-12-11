@@ -34,7 +34,7 @@ var gitControlCommand = func(ctx context.Context, root string, args ...string) (
 		}
 		return "", fail("Git command failed or timed out; check repository access and credentials on the host.")
 	}
-	return strings.TrimSpace(string(out)), nil
+	return commandOutput(cmd.Args, string(out)), nil
 }
 
 type gitControls struct {
@@ -45,60 +45,85 @@ type gitControls struct {
 type gitSyncState struct{ branch, head, remoteRef string }
 
 func readGitSyncState(ctx context.Context, root string) (gitSyncState, error) {
+	return readGitSyncStateWith(ctx, root, gitControlCommand, nil)
+}
+
+// Only the read-only dashboard passes an observed status. Mutations always
+// check the working tree again under their own repository lock.
+func readGitSyncStateWith(ctx context.Context, root string, command func(context.Context, string, ...string) (string, error), observed *worktreeInfo) (gitSyncState, error) {
 	s := gitSyncState{}
 	var err error
-	if s.branch, err = gitControlCommand(ctx, root, "symbolic-ref", "--quiet", "HEAD"); err != nil {
+	if s.branch, err = command(ctx, root, "symbolic-ref", "--quiet", "HEAD"); err != nil {
 		return s, fail("Check out a branch before syncing or pushing.")
 	}
-	if s.head, err = gitControlCommand(ctx, root, "rev-parse", "--verify", "HEAD"); err != nil {
+	if s.head, err = command(ctx, root, "rev-parse", "--verify", "HEAD"); err != nil {
 		return s, fail("Create an initial commit before syncing or pushing.")
 	}
 	branch := strings.TrimPrefix(s.branch, "refs/heads/")
-	remote, _ := gitControlCommand(ctx, root, "config", "--get", "branch."+branch+".remote")
-	s.remoteRef, _ = gitControlCommand(ctx, root, "config", "--get-all", "branch."+branch+".merge")
+	remote, _ := command(ctx, root, "config", "--get", "branch."+branch+".remote")
+	s.remoteRef, _ = command(ctx, root, "config", "--get-all", "branch."+branch+".merge")
 	if remote != "origin" || !strings.HasPrefix(s.remoteRef, "refs/heads/") || strings.Contains(s.remoteRef, "\n") {
 		return s, fail("Configure this branch to track one branch on origin before syncing or pushing.")
 	}
-	if _, err = gitControlCommand(ctx, root, "check-ref-format", s.remoteRef); err != nil {
+	if _, err = command(ctx, root, "check-ref-format", s.remoteRef); err != nil {
 		return s, fail("The origin upstream branch is invalid.")
 	}
-	for _, marker := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer", "BISECT_START"} {
-		path, e := gitControlCommand(ctx, root, "rev-parse", "--git-path", marker)
-		if e != nil {
-			return s, e
+	markers := []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer", "BISECT_START"}
+	args := []string{"rev-parse"}
+	for _, marker := range markers {
+		args = append(args, "--git-path", marker)
+	}
+	out, err := command(ctx, root, args...)
+	paths := strings.Split(out, "\n")
+	if err != nil || len(paths) != len(markers) {
+		return s, fail("Cannot verify pending Git operations.")
+	}
+	for i, path := range paths {
+		if filepath.Base(path) != markers[i] {
+			return s, fail("Unexpected Git operation path.")
 		}
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(root, path)
 		}
-		if _, e = os.Stat(path); e == nil || !os.IsNotExist(e) {
+		if _, e := os.Stat(path); e == nil || !os.IsNotExist(e) {
 			return s, fail("Finish the current Git operation before syncing or pushing.")
 		}
 	}
-	dirty, err := gitControlCommand(ctx, root, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")
-	if err != nil {
-		return s, err
+	var changed bool
+	if observed != nil {
+		if observed.Head != s.head {
+			return s, fail("Git checkout changed. Refresh before continuing.")
+		}
+		changed = observed.Changes != 0
+	} else {
+		dirty, err := command(ctx, root, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")
+		if err != nil {
+			return s, err
+		}
+		changed = dirty != ""
 	}
-	if dirty != "" {
+	if changed {
 		return s, fail("Commit or move local changes, including untracked files, before syncing or pushing.")
 	}
 	return s, nil
 }
 
-func checkoutGitControls(root string) gitControls {
+func checkoutGitControls(ctx context.Context, root string, observed worktreeInfo) (gitControls, error) {
 	result := gitControls{Actions: []string{}}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	if _, err := gitControlCommand(ctx, root, "remote", "get-url", "origin"); err != nil {
+	if _, err := dashboardGit(ctx, root, "remote", "get-url", "origin"); err != nil {
 		result.Note = "Configure an origin remote on the host to enable Git controls."
-		return result
+		return result, err
 	}
 	result.Actions = append(result.Actions, "fetch")
-	if _, err := readGitSyncState(ctx, root); err != nil {
+	if _, err := readGitSyncStateWith(ctx, root, dashboardGit, &observed); err != nil {
 		result.Note = err.Error()
+		return result, err
 	} else {
 		result.Actions = append(result.Actions, "sync", "push")
 	}
-	return result
+	return result, nil
 }
 
 func knownGitCheckout(root string) bool {
@@ -112,12 +137,12 @@ func knownGitCheckout(root string) bool {
 	return false
 }
 
-func planGitAction(req actionRequest) (plannedAction, error) {
+func planGitAction(ctx context.Context, req actionRequest) (plannedAction, error) {
 	action := strings.TrimPrefix(req.Action, "git-")
 	if action != "fetch" && action != "sync" && action != "push" {
 		return plannedAction{}, fail("Unsupported Git action.")
 	}
-	if !knownGitCheckout(req.Worktree) {
+	if !knownGitCheckoutContext(ctx, req.Worktree) {
 		return plannedAction{}, fail("Not a worktree of a repository devkit knows.")
 	}
 	return plannedAction{args: []string{"git", action, "--dashboard"}, dir: req.Worktree,
@@ -135,7 +160,9 @@ func controlGit(root, action string) error {
 	if action != "fetch" && action != "sync" && action != "push" {
 		return fail("Use devkit git fetch, sync or push.")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	actionCtx, stop := dashboardActionContext(context.Background())
+	defer stop()
+	ctx, cancel := context.WithTimeout(actionCtx, 2*time.Minute)
 	defer cancel()
 	common, err := gitControlCommand(ctx, root, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {

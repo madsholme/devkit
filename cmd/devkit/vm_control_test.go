@@ -294,7 +294,7 @@ func TestVMJobInvalidatesInventoryBeforeReportingCompletion(t *testing.T) {
 	}
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
-		_, _, done, _ := j.since(0)
+		_, _, done, _, _ := j.since(0)
 		if done {
 			if !inv.at.IsZero() {
 				t.Fatal("completed action left stale VM inventory")

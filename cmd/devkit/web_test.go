@@ -2,12 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -79,8 +81,8 @@ func webHost(t *testing.T) (*httptest.Server, chan plannedAction, chan struct{})
 	os.WriteFile(filepath.Join(dir, "config", "config.json"), []byte(`{"web": {"password_hash": "`+hash+`"}}`), 0o600)
 	web := runningWeb("demo-main")
 	web.Config.Labels["devkit.repository"], web.Config.Labels["devkit.worktree"] = "/repo/.git", "/repo"
-	swap(t, &dockerContainers, withContainers(web))
-	swap(t, &worktreesOf, func(string) ([]worktree, error) {
+	swap(t, &hostContainers, withDashboardContainers(web))
+	swap(t, &freshDashboardTrees, func(context.Context, string) ([]worktree, error) {
 		return []worktree{{"/repo", "main"}, {"/wt/feature", "feature"}}, nil
 	})
 	started, release := make(chan plannedAction, 10), make(chan struct{})
@@ -294,4 +296,62 @@ func TestPairingIsForSignedInPagesAndNotKept(t *testing.T) {
 	if session()["pair"] != true {
 		t.Error("pair not offered with T3")
 	}
+}
+
+func TestJobAPIReportsGapsAndDetachesOnDisconnect(t *testing.T) {
+	t.Setenv("DEVKIT_CONFIG_DIR", t.TempDir())
+	cookie := diagnosticCookie(t, time.Now())
+	h := newActionHandler()
+	ready, release := make(chan struct{}), make(chan struct{})
+	swap(t, &runAction, func(_ plannedAction, j *job) error {
+		j.Write(bytes.Repeat([]byte("x"), 1<<20))
+		close(ready)
+		<-release
+		return fail("fixture failure")
+	})
+	j, err := h.jobs.start(plannedAction{args: []string{"fixture"}, target: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-ready
+	type result struct {
+		Output              string
+		Next                int64
+		Done, OK, Truncated bool
+	}
+	poll := func(offset string) result {
+		t.Helper()
+		req := httptest.NewRequest("GET", "/api/job?id="+j.ID+"&since="+offset, nil)
+		req.AddCookie(cookie)
+		resp := httptest.NewRecorder()
+		ctx, disconnect := context.WithCancel(req.Context())
+		h.ServeHTTP(resp, req.WithContext(ctx))
+		disconnect()
+		var r result
+		if err := json.Unmarshal(resp.Body.Bytes(), &r); err != nil {
+			t.Fatalf("status %d: %v", resp.Code, err)
+		}
+		return r
+	}
+	first := poll("0")
+	close(release)
+	if !first.Truncated || first.Done || len(first.Output) != 1<<20 || first.Next != 1<<20+int64(len("$ devkit fixture\n")) {
+		t.Fatal(first.Truncated, first.Done, len(first.Output), first.Next)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		res := poll(strconv.FormatInt(first.Next, 10))
+		if res.Done {
+			if res.Truncated || res.OK || res.Output != "\nfixture failure\n" {
+				t.Fatal(res)
+			}
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("job didn't finish after polling stopped")
+}
+
+func planAction(req actionRequest) (plannedAction, error) {
+	return planActionContext(context.Background(), req)
 }

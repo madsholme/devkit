@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/xml"
 	"image"
 	_ "image/gif"
@@ -21,6 +22,10 @@ const maxDocumentImageBytes = 8 * 1024 * 1024
 // Images are served only from exact registered checkouts, with the same pinned
 // directory/no-link rules as documents. Never proxy a remote URL or serve source.
 func readDocumentImage(root, path string) ([]byte, string, error) {
+	return readDocumentImageWith(context.Background(), root, path, cliDocumentCheckout)
+}
+
+func readDocumentImageWith(ctx context.Context, root, path string, registered documentCheckoutCheck) ([]byte, string, error) {
 	parts := strings.Split(path, "/")
 	if len(path) > 512 || len(parts) > 17 || strings.ContainsAny(path, "\\\x00") {
 		return nil, "", fail("Invalid image path.")
@@ -35,7 +40,7 @@ func readDocumentImage(root, path string) ([]byte, string, error) {
 	if !ok {
 		return nil, "", fail("Supported images: PNG, JPEG, GIF, WebP and SVG.")
 	}
-	dir, err := openDocumentRoot(root)
+	dir, err := openDocumentRootWith(ctx, root, registered)
 	if err != nil {
 		return nil, "", err
 	}
@@ -68,6 +73,9 @@ func readDocumentImage(root, path string) ([]byte, string, error) {
 		rootSeen := false
 		depth := 0
 		for {
+			if err := ctx.Err(); err != nil {
+				return nil, "", err
+			}
 			token, err := decoder.Token()
 			if err == io.EOF {
 				break
@@ -108,11 +116,11 @@ func readDocumentImage(root, path string) ([]byte, string, error) {
 			}
 		}
 	}
-	return data, kind, nil
+	return data, kind, ctx.Err()
 }
 
 func serveDocumentImage(w http.ResponseWriter, r *http.Request) error {
-	data, kind, err := readDocumentImage(r.URL.Query().Get("worktree"), r.URL.Query().Get("path"))
+	data, kind, err := readDocumentImageWith(r.Context(), r.URL.Query().Get("worktree"), r.URL.Query().Get("path"), knownGitCheckoutContext)
 	if err != nil {
 		return err
 	}

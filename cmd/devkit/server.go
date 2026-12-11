@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -14,6 +13,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/steenfeldt/devkit/web"
@@ -91,66 +91,21 @@ func optional(values map[string][]string, key string) *string {
 	return nil
 }
 
-// stream relays docker logs --follow until the browser disconnects.
-func stream(w http.ResponseWriter, r *http.Request, args []string) {
-	cmd := exec.CommandContext(r.Context(), args[0], args[1:]...)
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		send(w, http.StatusBadRequest, []byte(err.Error()), "text/plain; charset=utf-8", "no-store")
-		return
-	}
-	cmd.Stderr = cmd.Stdout
-	if err := cmd.Start(); err != nil {
-		send(w, http.StatusBadRequest, []byte(err.Error()), "text/plain; charset=utf-8", "no-store")
-		return
-	}
-	defer cmd.Wait()
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-	flusher, _ := w.(http.Flusher)
-	buf := make([]byte, 65536)
-	for {
-		n, err := out.Read(buf)
-		if n > 0 {
-			if _, werr := w.Write(buf[:n]); werr != nil {
-				return
-			}
-			if flusher != nil {
-				flusher.Flush()
-			}
-		}
-		if err != nil {
-			if err != io.EOF {
-				return
-			}
-			return
-		}
-	}
-}
-
-// previewLogs returns the recent log of a preview container, stdout and stderr combined.
-func previewLogs(name string, svc *string) (string, error) {
-	id, err := previewContainer(name, svc)
-	if err != nil {
-		return "", err
-	}
-	args := logsCommand(id, false)
-	out, _ := exec.Command(args[0], args[1:]...).CombinedOutput()
-	return string(out), nil
-}
-
 func newHandler() (http.Handler, error) {
+	return newHandlerWithActions(newActionHandler())
+}
+
+func newHandlerWithActions(actions *actionHandler) (http.Handler, error) {
 	assets, err := loadAssets()
 	if err != nil {
 		return nil, err
 	}
 	res := newResources()
 	vms := newVMInventory()
-	go reapLoop()
-	actions := newActionHandler()
+	var inventory atomic.Pointer[dashboardReads]
+	inventory.Store(newDashboardReads())
 	actions.jobs.after = func(p plannedAction) {
+		inventory.Store(newDashboardReads())
 		if p.target == "vm lifecycle" {
 			vms.invalidate()
 		}
@@ -177,36 +132,71 @@ func newHandler() (http.Handler, error) {
 			send(w, http.StatusNotFound, []byte("Not found"), "text/plain", "no-store")
 			return
 		}
+		if (r.URL.Path == "/api/container" || r.URL.Path == "/api/logs") && !signedIn(r) {
+			sendError(w, http.StatusUnauthorized, "Sign in first.")
+			return
+		}
 		query := r.URL.Query()
+		ctx := r.Context()
+		reads := inventory.Load()
+		switch r.URL.Path {
+		case "/api/documents", "/api/document", "/api/document-image":
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, dashboardReadLimit)
+			defer cancel()
+		case "/api/overview", "/api/projects", "/api/containers", "/api/vms":
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, dashboardReadLimit)
+			defer cancel()
+			if query.Get("fresh") == "1" {
+				if r.URL.Path == "/api/vms" {
+					vms.invalidate()
+				} else {
+					batch := query.Get("batch")
+					if len(batch) > 64 {
+						batch = ""
+					}
+					for batch == "" || reads.batch != batch {
+						next := newDashboardReads()
+						next.batch = strings.Clone(batch)
+						if inventory.CompareAndSwap(reads, next) {
+							reads = next
+							break
+						}
+						reads = inventory.Load()
+					}
+				}
+			}
+		}
 		var err error
 		switch r.URL.Path {
 		case "/api/containers":
 			var data containersData
-			if data, err = containersOverview(r.Context()); err == nil {
+			if data, err = reads.containers(ctx); err == nil {
 				sendJSON(w, data)
 			}
 		case "/api/documents":
 			var data documentList
-			if data, err = listDocuments(query.Get("worktree")); err == nil {
+			if data, err = listDocumentsWith(ctx, query.Get("worktree"), knownGitCheckoutContext); err == nil {
 				sendJSON(w, data)
 			}
 		case "/api/document-image":
-			err = serveDocumentImage(w, r)
+			err = serveDocumentImage(w, r.WithContext(ctx))
 		case "/api/document":
 			var data documentData
-			if data, err = readDocument(query.Get("worktree"), query.Get("path")); err == nil {
+			if data, err = readDocumentWith(ctx, query.Get("worktree"), query.Get("path"), knownGitCheckoutContext); err == nil {
 				sendJSON(w, data)
 			}
 		case "/api/projects":
 			var data projectsData
-			if data, err = projectsOverview(); err == nil {
+			if data, err = reads.projects(ctx); err == nil {
 				sendJSON(w, data)
 			}
 		case "/api/vms":
-			sendJSON(w, vms.snapshot(r.Context()))
+			sendJSON(w, vms.snapshot(ctx))
 		case "/api/overview":
 			var data overviewData
-			if data, err = overview(); err == nil {
+			if data, err = reads.overview(ctx); err == nil {
 				sendJSON(w, data)
 			}
 		case "/api/history":
@@ -216,66 +206,25 @@ func newHandler() (http.Handler, error) {
 			}
 			var events []event
 			if events, err = readHistory(query.Get("preview"), limit); err == nil {
-				sendJSON(w, map[string]any{"events": events})
+				sendJSON(w, map[string]any{"events": dashboardHistory(events)})
 			}
 		case "/api/resources":
 			sendJSON(w, res.snapshot(query.Get("full") == "1"))
-		case "/api/container":
-			if target := query.Get("container"); target != "" {
-				var c container
-				if !fullContainerID.MatchString(target) {
-					err = fail("Use a full registered container ID.")
-				} else {
-					c, err = registeredContainer(r.Context(), target)
-				}
-				if err == nil {
-					sendJSON(w, containerDetailsView(c))
-				}
+		case "/api/container", "/api/logs":
+			var c container
+			if c, err = dashboardContainer(r.Context(), query); err != nil {
 				break
 			}
-			var details map[string]any
-			if details, err = containerDetails(query.Get("preview"), optional(query, "service")); err == nil {
-				sendJSON(w, details)
-			}
-		case "/api/logs":
-			if target := query.Get("container"); target != "" {
-				var c container
-				if !fullContainerID.MatchString(target) {
-					err = fail("Use a full registered container ID.")
-				} else {
-					c, err = registeredContainer(r.Context(), target)
+			if r.URL.Path == "/api/container" {
+				if !signedIn(r) {
+					sendError(w, http.StatusUnauthorized, "Sign in first.")
+					return
 				}
-				if err == nil {
-					args := logsCommand(c.ID, query.Get("follow") == "1")
-					if query.Get("follow") == "1" {
-						stream(w, r, args)
-					} else {
-						ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
-						cmd := exec.CommandContext(ctx, args[0], args[1:]...)
-						cmd.WaitDelay = 250 * time.Millisecond
-						var out vmOutput
-						cmd.Stdout, cmd.Stderr = &out, &out
-						if runErr := cmd.Run(); runErr != nil {
-							err = fail("Cannot read registered container logs; refresh the inventory.")
-						} else {
-							send(w, http.StatusOK, []byte(out.String()), plain, "no-store")
-						}
-						cancel()
-					}
-				}
-				break
-			}
-			name, svc := query.Get("preview"), optional(query, "service")
-			if query.Get("follow") == "1" {
-				var id string
-				if id, err = previewContainer(name, svc); err == nil {
-					stream(w, r, logsCommand(id, true))
-				}
+				sendJSON(w, containerDetailsView(c))
+			} else if query.Get("follow") == "1" {
+				stream(w, r, c.ID)
 			} else {
-				var text string
-				if text, err = previewLogs(name, svc); err == nil {
-					send(w, http.StatusOK, []byte(text), plain, "no-store")
-				}
+				sendLogSnapshot(w, r, c.ID)
 			}
 		default:
 			send(w, http.StatusNotFound, []byte("Not found"), "text/plain", "no-store")
@@ -337,9 +286,9 @@ func (h *actionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			sendError(w, http.StatusNotFound, "No such job.")
 			return
 		}
-		offset, _ := strconv.Atoi(r.URL.Query().Get("since"))
-		output, next, done, ok := j.since(offset)
-		sendJSON(w, map[string]any{"title": j.Title, "output": output, "next": next, "done": done, "ok": ok})
+		offset, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
+		output, next, done, ok, truncated := j.since(offset)
+		sendJSON(w, map[string]any{"title": j.Title, "output": output, "next": next, "done": done, "ok": ok, "truncated": truncated})
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -393,9 +342,19 @@ func (h *actionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			sendError(w, http.StatusUnauthorized, "Sign in first.")
 			return
 		}
-		plan, err := planAction(body.actionRequest)
+		ctx, cancel := context.WithTimeout(r.Context(), dashboardReadLimit)
+		defer cancel()
+		plan, err := planActionContext(ctx, body.actionRequest)
+		if ctx.Err() != nil {
+			sendError(w, http.StatusRequestTimeout, "Action discovery timed out.")
+			return
+		}
 		if err != nil {
 			sendError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if !signedIn(r) {
+			sendError(w, http.StatusUnauthorized, "Sign in first.")
 			return
 		}
 		j, err := h.jobs.start(plan)
@@ -453,15 +412,7 @@ func reapLoop() {
 			fmt.Fprintf(os.Stderr, "devkit web: expiring shares: %v\n", err)
 		}
 		if tick%10 == 0 {
-			if cfg, ok, err := loadShareConfig(); err == nil && ok {
-				swept, err := sweepOrphans(cfg, 10*time.Minute)
-				for _, r := range swept {
-					fmt.Printf("devkit web: removed leftover %s\n", r)
-				}
-				if err != nil {
-					fmt.Fprintf(os.Stderr, "devkit web: sweeping shares: %v\n", err)
-				}
-			}
+			scheduledSweep(os.Stdout, os.Stderr)
 		}
 		if tick%(24*60) == 60 && dailyPrune() {
 			if err := prune(true); err != nil {
@@ -484,7 +435,8 @@ func dailyPrune() bool {
 func serve(host string, port int) error {
 	// What this process does by itself, such as expiring shares, shows as "auto" in the history.
 	actor = "auto"
-	handler, err := newHandler()
+	actions := newActionHandler()
+	handler, err := newHandlerWithActions(actions)
 	if err != nil {
 		return err
 	}
@@ -501,6 +453,10 @@ func serve(host string, port int) error {
 		return err
 	}
 	fmt.Printf("devkit web on http://%s\n", address)
+	go reapLoop()
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go actions.jobs.cleanup(ctx)
 	return server.Serve(listener)
 }
