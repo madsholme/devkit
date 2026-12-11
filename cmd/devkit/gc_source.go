@@ -195,3 +195,35 @@ func gcSourceState(labels map[string]string, inventory worktreeEvidence) (path, 
 	}
 	return "(branch " + branch + ")", sourceRemoved
 }
+
+// A failed rebind may have saved a new source while old containers still
+// own the data. Require the same repository as assertOwner, and agreement
+// on every nonempty source field, including across retained services.
+func gcContainersAgree(name, common string, saved map[string]string, inventory worktreeEvidence, rows []container) bool {
+	source := previewSourceLabels(saved)
+	for _, c := range rows {
+		labels := c.Config.Labels
+		if labels["devkit.preview"] != name {
+			continue
+		}
+		if labels["devkit.repository"] != common {
+			return false
+		}
+		// A legacy branch-only model cannot override an exact Docker path.
+		if source["devkit.worktree"] == "" && labels["devkit.worktree"] != "" {
+			if _, state := gcSourceState(labels, inventory); state != sourceRemoved {
+				return false
+			}
+		}
+		for key, value := range previewSourceLabels(labels) {
+			if value == "" {
+				continue
+			}
+			if source[key] != "" && source[key] != value {
+				return false
+			}
+			source[key] = value
+		}
+	}
+	return true
+}

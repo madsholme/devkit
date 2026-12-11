@@ -49,7 +49,7 @@ func gcFixture(t *testing.T) gcPlan {
 	}
 	swap(t, &repository, func() (string, string, error) { return r.root, r.common, nil })
 	swap(t, &savedPreviews, func(string) (map[string]map[string]string, error) { return saved, nil })
-	swap(t, &assertOwner, noOwnerCheck)
+	swap(t, &dockerContainers, withContainers())
 	swap(t, &unshareIfShared, func(string) error { return nil })
 	swap(t, &gcSilentUnshare, func(string) error { return nil })
 	swap(t, &stdout, io.Discard)
@@ -107,7 +107,7 @@ func TestOperationalReportsGCRevalidation(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "owner":
-				swap(t, &assertOwner, func(string, string) error { return fail("foreign") })
+				swap(t, &dockerContainers, withContainers(labelled(map[string]string{"devkit.preview": "a", "devkit.repository": "/foreign"})))
 			case "recovery":
 				if err := saveRebuildOperation(rebuildOperation{Preview: "a", Phase: "failed"}); err != nil {
 					t.Fatal(err)

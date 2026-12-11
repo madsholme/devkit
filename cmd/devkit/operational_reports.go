@@ -130,9 +130,20 @@ func planGC(root, common string) (gcPlan, error) {
 	if err != nil {
 		return plan, err
 	}
+	var rows []container
+	scanned := false
 	for _, name := range sortedKeys(saved) {
 		labels := saved[name]
 		path, state := gcSourceState(labels, inventory)
+		if state == sourceRemoved {
+			if !scanned {
+				rows, inventoryErr = dockerContainers()
+				scanned = true
+			}
+			if inventoryErr != nil || !gcContainersAgree(name, common, labels, inventory, rows) {
+				state = sourceUnknown
+			}
+		}
 		target := gcTarget{ID: name, Mode: firstOf(labels["devkit.mode"], "?"), Source: path, Outcome: "planned"}
 		if state != sourceRemoved {
 			target.Outcome = "kept"
@@ -174,7 +185,8 @@ var gcSilentUnshare = func(id string) error {
 // Caller holds the preview lock. Git and Docker are independent of that
 // lock, so repeat this after a potentially slow share revocation.
 func (plan gcPlan) validateTarget(target gcTarget) error {
-	if err := assertOwner(target.ID, plan.Common); err != nil {
+	rows, err := dockerContainers()
+	if err != nil {
 		return err
 	}
 	saved, err := savedPreviews(plan.Common)
@@ -187,7 +199,8 @@ func (plan gcPlan) validateTarget(target gcTarget) error {
 	}
 	labels := saved[target.ID]
 	source, state := gcSourceState(labels, inventory)
-	if state != sourceRemoved || source != target.Source || !maps.Equal(previewSourceLabels(labels), plan.labels[target.ID]) {
+	if state != sourceRemoved || source != target.Source || !maps.Equal(previewSourceLabels(labels), plan.labels[target.ID]) ||
+		!gcContainersAgree(target.ID, plan.Common, labels, inventory, rows) {
 		return fail("GC target changed after planning; inspect a fresh dry run.")
 	}
 	return nil

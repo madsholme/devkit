@@ -399,7 +399,7 @@ func TestGCOnlyRemovesPreviewsOfRemovedWorktrees(t *testing.T) {
 	}
 	swap(t, &repository, func() (string, string, error) { return r.root, common, nil })
 	swap(t, &savedPreviews, func(string) (map[string]map[string]string, error) { return saved, nil })
-	swap(t, &assertOwner, noOwnerCheck)
+	swap(t, &dockerContainers, withContainers())
 	swap(t, &unshareIfShared, func(string) error { return nil })
 	swap[io.Writer](t, &stdout, &bytes.Buffer{})
 	removed := map[string]bool{}

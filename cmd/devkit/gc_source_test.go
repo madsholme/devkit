@@ -41,7 +41,7 @@ func TestGCSourceEvidence(t *testing.T) {
 	}
 	swap(t, &repository, func() (string, string, error) { return r.root, r.common, nil })
 	swap(t, &savedPreviews, func(string) (map[string]map[string]string, error) { return saved, nil })
-	swap(t, &assertOwner, noOwnerCheck)
+	swap(t, &dockerContainers, withContainers())
 	removed, unshared := 0, 0
 	swap(t, &destroyPreview, func(string) error { removed++; return nil })
 	swap(t, &unshareIfShared, func(string) error { unshared++; return nil })
@@ -127,7 +127,7 @@ func TestGCRefusesChangedEvidence(t *testing.T) {
 		"b": {"devkit.branch": "task", "devkit.mode": "live"},
 	}
 	swap(t, &savedPreviews, func(string) (map[string]map[string]string, error) { return saved, nil })
-	swap(t, &assertOwner, noOwnerCheck)
+	swap(t, &dockerContainers, withContainers())
 	swap(t, &destroyPreview, func(string) error { t.Error("destroy after evidence changed"); return nil })
 	swap(t, &unshareIfShared, func(string) error { t.Error("unshare after evidence changed"); return nil })
 	p, err := planGC(r.root, r.common)
@@ -261,14 +261,14 @@ func TestGCRechecksAfterOwnershipAndUnshare(t *testing.T) {
 				t.Fatal(err)
 			}
 			unshared, destroyed := 0, 0
-			swap(t, &assertOwner, func(id, common string) error {
+			swap(t, &dockerContainers, func() ([]container, error) {
 				if change == "foreign-owner" && unshared > 0 {
-					return fail("foreign owner")
+					return []container{labelled(map[string]string{"devkit.preview": "a", "devkit.repository": "/foreign"})}, nil
 				}
 				if change == "during-ownership" && unshared == 0 {
-					return os.Mkdir(p.Targets[0].Source, 0700)
+					return nil, os.Mkdir(p.Targets[0].Source, 0700)
 				}
-				return nil
+				return nil, nil
 			})
 			swap(t, &unshareIfShared, func(id string) error {
 				unshared++
@@ -362,6 +362,56 @@ func TestGCRequiresConsistentSavedSources(t *testing.T) {
 			}
 			if err := preparePreview("live", ""); err == nil {
 				t.Error("allowed live rebind")
+			}
+		})
+	}
+}
+
+func TestGCRefusesContradictoryContainerSource(t *testing.T) {
+	p := gcFixture(t)
+	// A rebind published the replacement compose.json but failed before up.
+	// An old service still owns the original worktree, now present again.
+	original := t.TempDir()
+	stale := labelled(map[string]string{managedLabel: "true", "devkit.preview": "a", "devkit.repository": p.Common, "devkit.mode": "live", "devkit.worktree": original})
+	current := labelled(maps.Clone(stale.Config.Labels))
+	current.Config.Labels["devkit.worktree"] = p.Targets[0].Source
+	swap(t, &dockerContainers, withContainers(current, stale))
+	plan, err := planGC(p.Root, p.Common)
+	if err != nil || plan.Targets[0].Outcome != "kept" || plan.Targets[0].Reason != "source_unknown" || plan.Targets[1].Outcome != "planned" {
+		t.Errorf("dry run: %+v %v", plan.Targets, err)
+	}
+	swap(t, &hostContainers, withDashboardContainers(current, stale))
+	swap(t, &hostFactsFn, func(context.Context, []container) (any, error) { return nil, nil })
+	view, err := newDashboardReads().overview(context.Background())
+	if err != nil || len(view.Repositories) != 1 || len(view.Repositories[0].Orphans) != 2 || view.Repositories[0].Orphans[0].Name != "b" {
+		t.Errorf("dashboard: %+v %v", view.Repositories, err)
+	}
+	for _, stage := range []string{"before-unshare", "before-destroy", "legacy"} {
+		t.Run(stage, func(t *testing.T) {
+			legacy := labelled(map[string]string{managedLabel: "true", "devkit.preview": "a", "devkit.repository": p.Common})
+			changed := stage == "before-unshare"
+			swap(t, &dockerContainers, func() ([]container, error) {
+				if changed {
+					return []container{current, stale}, nil
+				}
+				return []container{legacy}, nil
+			})
+			unshared, destroyed := 0, 0
+			swap(t, &unshareIfShared, func(string) error { unshared++; changed = stage == "before-destroy"; return nil })
+			swap(t, &destroyPreview, func(string) error { destroyed++; return nil })
+			result, err := applyGC(p)
+			if stage == "legacy" {
+				if err != nil || destroyed != 3 {
+					t.Fatal(result, err)
+				}
+				return
+			}
+			want := 0
+			if stage == "before-destroy" {
+				want = 1
+			}
+			if err == nil || unshared != want || destroyed != 0 || result.Targets[0].Outcome != "failed" || result.Targets[1].Outcome != "not_attempted" {
+				t.Fatalf("unshared %d destroyed %d result %+v error %v", unshared, destroyed, result, err)
 			}
 		})
 	}

@@ -1083,6 +1083,7 @@ func TestShareContentionStopsGCWithPartialResults(t *testing.T) {
 			swap(t, &unshareIfShared, realUnshare)
 			swap(t, &gcSilentUnshare, func(id string) error { return unshareCleanupWith(id, io.Discard, removeContainer) })
 			c := shareContainer("b", "b.share.test", "tun", "dns", time.Now().Add(time.Hour))
+			c.Config.Labels["devkit.repository"] = p.Common
 			swap(t, &dockerContainers, withContainers(c))
 			var rec recorded
 			stubDocker(t, &rec, nil)

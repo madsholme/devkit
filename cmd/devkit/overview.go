@@ -276,7 +276,7 @@ func (d *dashboardReads) overview(ctx context.Context) (overviewData, error) {
 		orphans := []orphan{}
 		for _, name := range sortedKeys(saved) {
 			labels := saved[name]
-			if path, state := gcSourceState(labels, inventory); state == sourceRemoved {
+			if path, state := gcSourceState(labels, inventory); state == sourceRemoved && gcContainersAgree(name, common, labels, inventory, containers) {
 				orphans = append(orphans, orphan{name, orDefault(labels["devkit.mode"], "?"), path})
 			}
 		}

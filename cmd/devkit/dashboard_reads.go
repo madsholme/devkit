@@ -204,7 +204,7 @@ func displayContainer(c container) container {
 	for k, v := range c.Config.Labels {
 		switch k {
 		case managedLabel, "com.docker.compose.project", "com.docker.compose.service", "com.docker.compose.project.working_dir":
-		case "devkit.preview", "devkit.mode", "devkit.project", "devkit.branch", "devkit.commit", "devkit.worktree", "devkit.url", "devkit.repository", "devkit.service", "devkit.web", "devkit.share.url", "devkit.share.host", "devkit.share.fixed", "devkit.share.expires", "traefik.enable":
+		case "devkit.preview", "devkit.mode", "devkit.project", "devkit.identity", "devkit.branch", "devkit.commit", "devkit.worktree", "devkit.url", "devkit.repository", "devkit.service", "devkit.web", "devkit.share.url", "devkit.share.host", "devkit.share.fixed", "devkit.share.expires", "traefik.enable":
 			if c.Config.Labels[managedLabel] != "true" {
 				continue
 			}
