@@ -30,15 +30,38 @@ shortened with a short hash. Register
 fixed names once as OAuth callback hosts with Google, GitHub and so on; Google does
 not accept wildcards. Each share is its own tunnel and a `cloudflared` container next to the
 preview, labelled with it, so the web overview shows it in the preview's group, marked
-public with its URL and time left; `devkit shares` lists them. Running `devkit share`
-again extends the expiry.
+public with its URL and time left. `devkit shares` lists them. Running `devkit share`
+again extends a verified share at the same hostname.
 
-A share ends when it expires, on `devkit unshare`, and before `stop`, `destroy` or
-`gc`: devkit removes the container, the DNS record and the tunnel. The web service
-(`devkit web`) expires shares every minute; without it, run `devkit unshare --expired`.
-It also removes this machine's leftover tunnels and DNS records, e.g. after a crash
-mid-share. Tunnels are named `devkit-<machine>-<preview>` and DNS records carry the
-comment `devkit share <machine>`; devkit never touches anything else in the account.
+A share ends at expiry, on `devkit unshare`, and before `stop`, `destroy` or `gc`.
+The web service checks expiry every minute. Without it, run `devkit unshare --expired`.
+If the share lock is busy or local connector removal or URL cleanup fails, the
+lifecycle operation stops. Check the local state before retrying. Remote cleanup
+can still fail after local access ends. Check warnings for outstanding records.
+
+## Upgrading hosts that share an account
+
+1. Identify every automatic sweeper and manual cleanup client using the account.
+   Upgrade or pause **all** old sweepers before creating shares with this version.
+   Keep expiry covered during the transition. Older clients match name prefixes
+   and can mistake a neighboring host's shares for their own.
+2. Keep `~/.local/state/devkit/shares/owner.json` (or `shares/owner.json` in the
+   configured state directory) private and with its original installation.
+   The first new share creates a random installation ID and records the machine
+   label, Cloudflare account and zone. The original label survives host renames.
+   Do not copy this file to another installation. If it is lost or invalid, restore
+   the original from a trusted same-host backup before managing existing resources.
+3. Run `devkit doctor` and inspect `devkit shares`. Allow legacy shares to expire
+   or end them explicitly before creating replacements. Legacy extension is blocked.
+   Ending a legacy connector can remove remote resources only when its saved IDs,
+   exact legacy tunnel name, hostname, CNAME target and machine comment agree.
+   Reconcile unverified leftovers privately against the original host and Cloudflare.
+   Never roll back to a prefix-based sweeper while new shares exist.
+
+New tunnels use `devkit-<machine>-<installation-id>-<preview>`. The DNS comment
+is `devkit share <machine> <installation-id>` and the connector carries the same
+ID. Ownership checks also verify resource IDs and the DNS target. Lists, doctor
+and dry runs never mint an identity.
 
 When the share and private preview are under the same domain, Devkit also routes
 the exact share hostname on the private proxy for clients using split DNS. The
@@ -52,9 +75,13 @@ its private alias. Separate-domain shares continue to use public DNS.
 share domain, list the account's tunnels (Account / Cloudflare Tunnel) or read its DNS records, when
 a share's `cloudflared` container is not running, or when Cloudflare reports its tunnel down. It
 warns about a share past its expiry that is still public (a sign `devkit-web` is not running) and
-about this machine's leftover tunnels and DNS records older than ten minutes. `devkit unshare
---expired` removes both. Whether the token may also create tunnels and DNS records only shows when
-you share.
+about leftover resources older than ten minutes. `devkit unshare --expired`
+rechecks eligible records and connectors immediately before removal. A missing,
+inconsistent or multi-page list blocks the sweep. Each query requests up to
+1,000 results. A failed or uncertain deletion returns a failure with any successful
+removals preserved. The scheduler records the outcome and continues. Check the
+remaining resources before retrying with fresh inventory. The first share tests
+whether the token may create tunnels and DNS records.
 
 While shared, the preview’s web service gets `DEVKIT_PUBLIC_URL`. A separate API or
 authentication service can opt in by adding the Compose service label

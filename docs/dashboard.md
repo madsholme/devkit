@@ -68,10 +68,10 @@ The remaining global views are:
 - **Previews**: mode, health, branch/commit, uptime and URL. Below 768px, previews stack into compact entries with actions directly beneath their metadata, so no sideways scrolling is needed. Expanded service details stack with labels and wrap long paths and image names. Desktop keeps a bounded table with wrapping health summaries and metadata so Actions stay on screen. Click a preview name or its arrow to expand the same service information; each running row lists its private URL and, while shared, its public URL. Each address has its own link and copy button. Signed-in **Actions → Secrets** opens an overlay with that preview’s exact checkout secret context, including inherited values, without leaving the preview list. This overlay shows effective secrets with copy/reveal controls and Refresh only; scope selection, registration, adding and managing secrets remain on the normal project Secrets page; it is disabled if the checkout is missing or ambiguous. Opening the overlay never reveals secret values automatically; closing it clears revealed values and preserves the preview filters and expanded rows. A live preview shows its
   worktree's current commit and uncommitted changes, a review how far its worktree has
   moved on. Expand one for all its containers with ports (a routed port lists where it
-  answers: paths such as `/api` as links, subdomain routes as `*.<preview>`), a details view (health,
-  networks, mounts, environment with secret-looking values masked, labels) and logs
-  (recent lines, or followed live). Previews whose worktree is gone (what `devkit gc`
-  would remove) are marked, with a notice above the list.
+  answers: paths such as `/api` as links, subdomain routes as `*.<preview>`), plus signed-in Details and Logs.
+  Details include health status, networks, mounts and masked environment. Logs
+  offer recent lines or live follow. The list marks previews whose source was
+  confirmed removed. Always check a fresh `devkit gc` dry run before applying.
 - **Containers**: all running and stopped Docker containers on this host, including
   containers outside devkit. Filter by name, project, image, ID or status. Rows show
   state, image, project and configured host-to-container port mappings (mappings may
@@ -88,13 +88,23 @@ The remaining global views are:
 - **History**: what devkit did, newest first and grouped by day (see below). The tab
   counts failures of the last 24 hours, and an expanded preview lists its last few events.
 
-Everything is read live from Docker labels, Git, QEMU processes and libvirt; there is no database.
+The dashboard reads Docker, Git, QEMU processes and libvirt. Overlapping readers
+share successful Docker and Git observations for two seconds. Refresh requests
+new data, and completed jobs invalidate the display cache even on failure. VM
+inventory keeps its separate short cache. Registration, protected reads, action
+planning and cleanup always check fresh evidence. Inventory requests have a
+15-second budget with up to five seconds per Git or Docker probe and 2 MiB per
+structured batch. Git-only projects remain available when Docker fails. A failed
+Git status check means changes are unknown.
+
 The interface uses SwiftDesign components and SwiftConfig’s navigation, typography and table
 layout. The settings menu offers all shared themes, including RN, RN Light, high-contrast
 options and Match system. The initial theme is RN (dark); existing light/dark/auto choices
 are migrated. Theme selection stays local to the browser.
 
-Anyone on the tailnet can read it. To act from it, set a password on the host with
+Anyone who can reach the dashboard can read inventories, project documents,
+summary metrics and event metadata. Host process summaries omit arguments.
+For actions, container details and logs, set a password on the host with
 `devkit web password`; only a salted PBKDF2 hash is stored, in `~/.config/devkit/config.json`.
 A browser that signs in can for 7 days start, stop, share, unshare and destroy previews,
 start a live preview or review HEAD for a worktree, and clean up previews of removed
@@ -108,6 +118,28 @@ With the T3 harness, a signed-in browser also gets **Pair device** beside the ho
 shows a QR code, link and code from `devkit pair` that connect one phone or computer to T3 Code
 within 10 minutes. devkit asks the `t3` version the T3 service runs (`t3 auth pairing create`),
 returns the link to that page only, without keeping it, and records only that a pairing happened.
+
+## Diagnostics and job limits
+
+Both preview and registered-container details and logs require a valid session.
+Without a web password these views are unavailable. Sign in, then explicitly
+reopen the view. The browser clears diagnostic content on sign-out or session
+failure. Details omit commands, entrypoints, arbitrary labels, health commands
+and probe output. Only validated `MODE`, `DB_HOST` and `TZ` values can appear
+unmasked. Application logs are raw and may contain sensitive data.
+
+Snapshots are limited to 4 MiB and eight seconds. Live follow ends after 15
+minutes, on disconnect or at session expiry. The server rechecks the session
+at least once per minute. The browser keeps up to 5,000 lines and 4 MiB,
+including unfinished lines. Truncation and ended streams are marked.
+
+The dashboard accepts up to eight running jobs. A job keeps the newest 1 MiB
+of output on both server and browser. A gap in the absolute byte cursor means
+earlier output was discarded. Completed jobs expire after one hour or when
+more than 32 are retained. Closing the page does not cancel a job. The normal
+deadline is 30 minutes, extended for longer declared Compose health waits.
+After a timeout, check the target and history before deciding whether to retry.
+The command may have partially succeeded. No action is replayed automatically.
 
 ## Create Project
 
@@ -197,12 +229,15 @@ Every command that changes something records an event: project creation, setup, 
 setup created, live and review (created or resumed), start, stop, destroy (including `gc`), prune, publish, share, extend, unshare,
 shares that expired and leftover tunnels or DNS records removed. QEMU cleanup records
 successful stop, purge and registration removal separately so partial work remains visible. A failed command is
-recorded too, with its error. Each event says who caused it: `cli` (also T3 actions),
+recorded with a safe summary. Each event says who caused it: `cli` (also T3 actions),
 `dashboard`, or `auto` for what the web service does by itself, such as expiring shares or the daily prune.
 The log is one JSON line per event in `~/.local/state/devkit/history.jsonl`
 (`$XDG_STATE_HOME/devkit` if set). At 1 MB it moves to `history.jsonl.1`, replacing the
 older one, so about the last two megabytes are kept. Read it with `devkit history`
-or on the dashboard; deleting it loses nothing but the past.
+for local detail. The dashboard and `devkit history --json` expose validated
+metadata and outcomes without free-form detail, including for rotated events.
+Pre-upgrade files may still contain sensitive diagnostics. Keep them private.
+The upgrade leaves them intact.
 
 `devkit web` binds to 127.0.0.1 and `web.port` (3780). `devkit setup` installs it as the user
 service `devkit-web`, and Traefik publishes it at `devkit.<domain>` on the tailnet. Repositories

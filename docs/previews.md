@@ -23,6 +23,26 @@ Commit the project recipe before using `review`; it reads configuration from the
 selected commit. Generated inputs should be deterministic and dependencies locked.
 This v1 sample does not initialize submodules or Git LFS automatically.
 
+### Interrupted initial builds
+
+A live preview with Compose build services writes `initial-build.pending` beside
+the private saved `compose.json` before publishing its model. A failed build blocks
+ordinary start. Correct the build inputs and retry `devkit live` from the same
+checkout on the same Git identity. This reuses the saved model, preview ID and
+reserved media ports. It can build newer files from that checkout. After a successful
+build, a failed startup can resume without rebuilding. Existing unmarked previews
+keep their previous resume behavior. If evidence differs or is incomplete, inspect
+the marker, model and lease privately. Do not remove the marker to bypass checks.
+
+### Running a command
+
+`devkit exec [-s SERVICE] COMMAND` verifies the canonical checkout, repository,
+project, Git identity and one running live service twice. Selection has a 15-second
+budget. The command keeps stdin, terminal behavior, your UID/GID and the child exit
+code. If identity labels are missing, services conflict or Docker replaces the
+container, inspect `devkit ls` before retrying. Logs still support stopped previews
+and reviews.
+
 ## Lifecycle and clean-up
 
 Run lifecycle commands inside the owning Git repository. `ls` works anywhere.
@@ -38,6 +58,19 @@ only considers previews of the current repository and never touches a preview
 whose worktree still exists. Review previews created before devkit recorded
 `devkit.worktree` are never collected; destroy them by ID.
 Branches are retained until you explicitly delete them.
+
+Use `devkit gc --json` to inspect each decision before applying it. A prunable Git
+record alone cannot prove removal. Locked or inaccessible paths, replacements,
+incomplete registrations and conflicting saved service labels prevent collection
+and live rebinding. When a removal is possible, the dry run checks Docker too.
+A failed inventory makes the plan incomplete. If retained containers disagree
+with the saved source, GC keeps their data. This can happen when rebinding a
+preview writes new labels but fails before replacing the old containers.
+Legacy branch-only live records require a complete inventory
+with no matching branch. Apply rechecks ownership, saved identity and absence under
+the preview lock before unsharing and again before deleting data. If a target
+changes, inspect the partial outcomes and repeat the dry run. Earlier removals
+stand and later targets remain untouched.
 
 Every review is a fresh build, so build cache and images pile up as previews come
 and go. `devkit prune --yes` trims the Docker build cache to 30 GB and removes images
@@ -69,8 +102,9 @@ devkit rebuild PREVIEW --yes --json
 
 Rebuild retains the live preview ID, URL, Compose project and storage. It accepts
 only the owning checkout and unchanged service topology, mounts, volume definitions,
-networks and routing. It builds services with `build` declarations using unique
-operation tags, then pins resolved image IDs. It refuses anonymous mounts, changed
+networks and routing. Each build service gets a distinct temporary tag derived
+from the operation and original service name, even if normalized names collide.
+Each service is pinned separately. Identical images may share an image ID. It refuses anonymous mounts, changed
 unbuilt service images/startup environment, credential-like environment changes,
 remote/out-of-checkout build contexts, additional build contexts/tags/cache exports/SSH forwarding, active shares and incomplete
 ownership evidence. Existing media allocation must match exactly; no ports are

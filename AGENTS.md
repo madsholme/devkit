@@ -114,11 +114,14 @@ old names are dropped on purpose.
 ## Conventions
 
 - Commit straight to `main` and push. No PRs. Short imperative commit subjects.
-- Reading the dashboard needs no sign-in; its actions do (`auth.go`, `actions.go`).
+- Dashboard summaries and project document reads allow anonymous access. Require a current
+  session for details, logs, jobs and actions. Revalidate exact ownership before privileged
+  reads. Keep `dashboard_reads.go` display caches out of authorization, planning and GC.
+  Keep bounded output, cancellation, session expiry and metadata-only history coverage.
   Actions run the devkit binary itself, so add a CLI command first and a dashboard
   action on top. `planAction` must only accept targets that exist on the host, except explicit project-create,
   which only reserves a new child of the configured projects_dir. The
-  web service also expires shares in the background. Mask secret-looking values when showing container environment.
+  web service also expires shares in the background. Only allow explicitly validated diagnostic environment values.
 - Project hooks live in `devkit.json` under `"hooks"` (`prepare`, `check`,
   `build`, `publish`) and run with `sh -eu` in the project root. `build` is
   required for review and `publish` for publishing; the others are optional.
@@ -147,8 +150,12 @@ old names are dropped on purpose.
 - Credentials (`~/.config/devkit/dns-token`, `cloudflare-token`, or whatever source the
   host config names) are private host files and must never be committed. Tests set
   `DEVKIT_CONFIG_DIR` (`TestMain`) so they never read the real host config.
-- Share clean-up must only touch this machine's Cloudflare resources: tunnels named
-  `devkit-<machine>-*` and DNS records with the comment `devkit share <machine>`.
+- Preserve the private installation identity in `stateDir()/shares/owner.json`. Check exact
+  tunnel, DNS, connector and account bindings under the share lock. Never infer ownership
+  from machine prefixes. See docs/shares.md for legacy cleanup and upgrade order.
+- Use complete Git registration evidence and confirmed absence for GC and live rebinding.
+  Recheck under the preview lock before unshare and again before destroying storage.
+  Preserve `initial-build.pending` and media reservations until a verified build succeeds.
 - Don't use `pkill -f` with a pattern that appears in your own shell command; it
   kills that shell. Kill by PID, or use a pattern like `[g]eckodriver`.
 

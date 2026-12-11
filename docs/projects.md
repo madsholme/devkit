@@ -194,9 +194,9 @@ glob; linked Git worktrees are included. Conflicting claims or incomplete discov
 block registration authority and show a warning. Removing the entry revokes access
 on the next request. Registration itself makes no Docker changes.
 
-The Projects and Containers tabs offer Details, Logs, and signed-in Start or
-confirmed graceful Turn off. Start uses the existing full container ID: it does
-not build, pull, create containers, or run Compose hooks. Start dependencies first
+In Projects and Containers, sign in to open Details and Logs, start a container,
+or confirm a graceful shutdown. Start uses the existing full container ID and
+preserves the original image and configuration without running Compose hooks. Start dependencies first
 (for example PostgreSQL before an API); these are individual-container controls.
 The existing container, mounts, certificates, ports and image remain in place.
 
@@ -212,8 +212,8 @@ second writer against the same database to turn an active stack into a preview.
 
 Only registered existing containers gain start/detail/log authority; unrelated
 containers retain the earlier stop-only behavior. Details use the same environment
-masking as previews. Logs and details become readable to dashboard viewers on the
-private network, as for previews; register only stacks intended for that audience.
+masking as previews. Only signed-in viewers can read logs and details. Logs may
+contain application secrets. Register only stacks intended for that audience.
 
 ## Syncing a project with origin
 

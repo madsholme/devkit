@@ -1,6 +1,6 @@
 # Devkit review fixes — design v1
 
-Proposed 2026-12-11 against local main at `e781656`. [Implementation plan](2026-12-11-review-fixes-v1.md) · [Proposed ADR 21](../adr/0021-cleanup-ownership-and-dashboard-reads.md)
+Accepted 2026-12-12 following the review of `e781656`. [Implementation plan](2026-12-11-review-fixes-v1.md) · [ADR 21](../adr/0021-cleanup-ownership-and-dashboard-reads.md)
 
 ## Purpose and scope
 
@@ -117,5 +117,4 @@ embedded template, retaining the AGENTS reference, managed blocks, notes and
 subsequent document tests. Retain Go standard library only, Vue and the committed
 embedded dashboard. No new privileges, automatic cleanup migrations, general job
 framework, change to secrets API clients, live rollout or destructive host tests.
-Numerical limits and the diagnostic access change are proposed implementation
-defaults. Record materially changed requirements as a new version.
+The implementation plan records the delivered limits and diagnostic access policy. Record materially changed requirements as a new version.

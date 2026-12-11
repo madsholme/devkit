@@ -34,6 +34,11 @@ code, builds both and publishes them with checksums. For a host without Go, `./b
 LICENSE. Copy it over, unpack it, run `./bootstrap.sh`, then `install -D devkit ~/.local/bin/devkit`
 and `devkit setup`.
 
+Before upgrading a host with public shares, follow the
+[account-wide upgrade order](shares.md#upgrading-hosts-that-share-an-account).
+Keep the installation's private owner file with its state. Set a dashboard
+password with `devkit web password` to enable container details and logs.
+
 Setup also installs the versioned project, secrets, VM, preview and troubleshooting skills
 for Codex and Claude, independently of vault configuration. See [Agent skills](agent-skills.md)
 for the bundle and its triggers. After upgrading an existing host,

@@ -99,6 +99,28 @@ stubbed. Cleanup removes only test-created resources. Set `DEVKIT_SHUTDOWN_UI_RE
 to a temporary descriptor path to pause for browser testing; create that path plus
 `.continue` afterward. Its generated password is test-only; do not publish descriptors.
 
+## Review regression checks
+
+Run `go test -race -count=1 ./...` for the integrated suite. For a faster
+inventory comparison, use
+`go test ./cmd/devkit -run '^TestDashboardInventoryCost$' -count=1 -v`.
+The fixture uses a clean Git repository tracking origin, stub host facts and
+empty Docker rows. It measures the overview, projects and container requests
+together, then runs two overlapping refreshes. The pre-change fixture issued
+26 Git commands, three of them status, and two Docker scans. The cold budget
+is 18 Git commands, one status and one scan. Overlapping readers must add no
+duplicate probes. Timings depend on the machine and are recorded separately.
+
+Use a disposable daemon for `tests/runtime_acceptance.py`. The bridge option
+`DEVKIT_PROXY_PROBE=bridge` exercises Traefik over the fixture network. The
+runner checks live exec identity and stdin, refusal to collect a replacement
+directory, storage retention, failed builds and explicit recovery. Its rebuild
+fixture probes HTTP every 500 ms within the same four-second health deadline.
+Use the normal Docker test setup above and run the existing-container check
+below separately. Cloudflare ownership, legacy expiry, incomplete lists and
+partial deletion use the Go fake provider only. Never test cleanup on a real
+account.
+
 ## Existing-container registration
 
 `DEVKIT_EXISTING_RUNTIME_TEST=1 DEVKIT_TEST_IMAGE=<existing-sh-image> python3 tests/existing_containers_acceptance.py`

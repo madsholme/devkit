@@ -76,7 +76,7 @@ Docker labels know the previews.
 
 - **One host, Linux only.** Bootstrap supports Ubuntu, Debian and Fedora (tested on Ubuntu 26.04
   and Fedora 44). Hosts don't know about each other.
-- **Not for production or untrusted users.** Everyone on your tailnet can read the dashboard and reach
+- **Not for production or untrusted users.** Everyone on your tailnet can read dashboard summaries and reach
   the previews, and the host is assumed to be yours. Apps on it are not isolated from each other.
 - **Not a CI or deployment system.** Deploying for team review goes through a `publish` hook you
   write (see [Publishing](docs/publishing.md)).
@@ -103,7 +103,7 @@ devkit setup                        # guided OpenBao initialization, credentials
 ```
 
 Then open `https://devkit.<your domain>` from a device on your tailnet, and set a dashboard
-password with `devkit web password` to act from it. For a first project, configure
+password with `devkit web password` for actions, container details and logs. For a first project, configure
 `projects_dir` and your global Git name/email, then run
 `devkit project create my-app` (or use **Projects → Create Project**) and run `devkit live`
 in the new folder; see
@@ -177,7 +177,7 @@ API access is also available for app-owned storage over LAN/Tailscale HTTPS. See
 | `devkit restart --vm TARGET --dry-run [--json]` | Explain exact VM restart authority and blockers without restarting |
 | `devkit live` | Start/resume current workspace's live preview |
 | `devkit review HEAD` | Clean checkout, checks, image build, isolated review runtime |
-| `devkit exec [-s service] <cmd>` | Run a command in this worktree's live web container (or another service's), as your user |
+| `devkit exec [-s service] <cmd>` | Run as your user in the verified running live service for this checkout and Git identity |
 | `devkit logs [--preview ID] [-s service] [--tail N] [--since TIME] [-f]` | Read an owned live/review service log, including retained stopped containers |
 | `devkit web` | Serve the dashboard (see [Dashboard](docs/dashboard.md)); `devkit web password` enables its actions |
 | `devkit git fetch / sync / push` | Fetch origin, safely fast-forward from its upstream, or push explicitly |
@@ -190,11 +190,11 @@ API access is also available for app-owned storage over LAN/Tailscale HTTPS. See
 | `devkit stop [preview]` | Stop containers; retain data |
 | `devkit start [preview]` | Resume saved configuration; retain data |
 | `devkit destroy [preview]` | Remove containers/networks and disposable named volumes |
-| `devkit gc [--yes] [--json]` | Destroy previews whose worktree no longer exists; dry run without `--yes` |
+| `devkit gc [--yes] [--json]` | List confirmed removals and keep uncertain checkouts. Add `--yes` to destroy |
 | `devkit prune [--yes]` | Trim Docker build cache and remove old unused images, host-wide (limits in the host config); dry run without `--yes` |
 | `devkit publish HEAD` | Run the project's `publish` hook with the reviewed image ID |
 | `devkit share [preview] [--host NAME] [--hours N]` | Make a running preview public until it expires (see [Public shares](docs/shares.md)) |
-| `devkit unshare [preview]` | End a public share; `--expired` removes all expired ones and leftovers |
+| `devkit unshare [preview]` | End a public share. `--expired` ends expired shares and checks for verified leftovers |
 | `devkit shares [--json]` | List public shares, their URLs and expiry |
 | `devkit pair [--json]` | A one-time link, code and QR code to connect a phone or computer to T3 Code, valid 10 minutes |
 | `devkit history [preview] [-n N] [--json]` | What devkit did on this host and who did it, newest last (default 30 events) |
@@ -214,7 +214,7 @@ Run lifecycle commands inside the owning Git repository; `ls` works anywhere. Se
 - [Project recipe](docs/projects.md): `devkit.json`, Compose files, hooks, routes, media ports,
   T3 actions and instructions for agents.
 - [Dashboard](docs/dashboard.md): what it shows, signing in, actions, device pairing and history.
-- [Public shares](docs/shares.md): Cloudflare Tunnel shares that expire.
+- [Public shares](docs/shares.md) covers expiry and [coordinated upgrades](docs/shares.md#upgrading-hosts-that-share-an-account).
 - [Publishing](docs/publishing.md): the contract for team deployments.
 - [Acceptance check](docs/testing.md): checking a host end to end.
 
