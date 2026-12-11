@@ -124,7 +124,9 @@ def main():
             created = projects / 'new-app'
             assert notes not in result['output'], result
             assert notes in (created/'AGENTS.md').read_text()
-            assert (created/'CLAUDE.md').read_text().strip() == '@AGENTS.md'
+            guidance = (created/'CLAUDE.md').read_bytes()
+            assert guidance == (Path(__file__).resolve().parents[1]/'project-template'/'CLAUDE.md').read_bytes()
+            assert guidance.splitlines()[0] == b'@AGENTS.md'
             assert (created/'.dockerignore').exists() and (created/'.gitignore').exists()
             assert not (created/'NEVER').exists() and not (created/'embed.go').exists()
             assert json.loads((created/'devkit.json').read_text())['project'] == 'new-app'
