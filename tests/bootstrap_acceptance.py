@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Run bootstrap distro branches with mocked host commands; never invokes real sudo."""
-import json
+import ast
 import os
 from pathlib import Path
 import subprocess
@@ -8,24 +8,27 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "bootstrap.sh"
-MOCK = r'''#!/usr/bin/env python3
-import json, os, pathlib, sys
-name=pathlib.Path(sys.argv[0]).name
+# The bootstrap script starts this mock for every host command. Avoid loading
+# site packages and parser modules per command under the ten-second deadline.
+MOCK = r'''#!/usr/bin/python3 -S
+import os, sys
+name=os.path.basename(sys.argv[0])
 args=sys.argv[1:]
-root=pathlib.Path(os.environ['MOCK_ROOT'])
+root=os.environ['MOCK_ROOT']
 if name=='sudo':
  name,args=args[0],args[1:]
-with (root/'calls').open('a') as f: f.write(json.dumps([name,*args])+'\n')
+with open(os.path.join(root,'calls'),'a') as f: f.write(ascii([name,*args])+'\n')
 if name=='id':
  if args[0]=='-u': print('1000')
  elif args[0]=='-un': print('demo')
- elif args[0]=='-nG': print((root/'groups').read_text())
+ elif args[0]=='-nG':
+  with open(os.path.join(root,'groups')) as f: print(f.read())
  else: sys.exit(90)
 elif name=='uname': print(os.environ.get('MOCK_ARCH','x86_64'))
 elif name=='getent': print('group:x:1000:')
 elif name=='usermod':
  assert args[0]=='-aG' and args[2]=='demo'
- with (root/'groups').open('a') as f: f.write(' '+args[1])
+ with open(os.path.join(root,'groups'),'a') as f: f.write(' '+args[1])
 elif name=='systemctl':
  if args[0]=='is-active': sys.exit(0 if os.environ.get('MOCK_ACTIVE')=='yes' else 1)
  if args[0]=='cat': sys.exit(0 if os.environ.get('MOCK_MODULAR')=='yes' else 1)
@@ -64,7 +67,7 @@ class Bootstrap(unittest.TestCase):
         (self.root / 'os-release').write_text(f'ID={distro}\nVERSION_CODENAME=noble\n')
         env = dict(os.environ, PATH=str(self.bin)+':/usr/bin:/bin', MOCK_ROOT=str(self.root), **overrides)
         result = subprocess.run(['sh', str(self.script), *args], env=env, capture_output=True, text=True, timeout=10)
-        calls = [json.loads(s) for s in (self.root / 'calls').read_text().splitlines()] if (self.root/'calls').exists() else []
+        calls = [ast.literal_eval(s) for s in (self.root / 'calls').read_text().splitlines()] if (self.root/'calls').exists() else []
         return result, calls
 
     def test_ubuntu_and_idempotent_groups(self):
