@@ -276,3 +276,23 @@ func TestProjectCreateIgnoresInheritedRepositoryAndTemplateHooks(t *testing.T) {
 		t.Fatal("global hook copied")
 	}
 }
+
+func TestDashboardProjectCreateProbeBounds(t *testing.T) {
+	root := creationHost(t)
+	req := actionRequest{Action: "project-create", Name: "example"}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := planActionContext(ctx, req); err == nil {
+		t.Error("disconnected reader completed identity preflight")
+	}
+	// A valid prefix must not make an oversized identity usable.
+	if err := os.WriteFile(os.Getenv("GIT_CONFIG_GLOBAL"), []byte("[user]\n name = "+strings.Repeat("x", dashboardBatchLimit+1)+"\n email = test@example.invalid\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := planActionContext(t.Context(), req); err == nil {
+		t.Error("oversized identity accepted")
+	}
+	if _, err := os.Lstat(filepath.Join(root, req.Name)); !os.IsNotExist(err) {
+		t.Fatal("preflight reserved a destination")
+	}
+}

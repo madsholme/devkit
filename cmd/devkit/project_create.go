@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,11 +9,9 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -84,7 +83,7 @@ func creationParent(expected string) (string, error) {
 }
 
 // Preflight is repeated by the CLI at execution; the dashboard never chooses a parent path.
-func planProjectCreate(req actionRequest) (plannedAction, error) {
+func planProjectCreate(ctx context.Context, req actionRequest) (plannedAction, error) {
 	opts := createProjectOptions{name: req.Name, remote: req.Remote, notes: req.AgentNotes, githubOwner: req.GitHubOwner, githubRepo: req.GitHubRepo, githubPublic: req.GitHubPublic, githubPush: req.GitHubPush}
 	if err := validateProjectCreation(opts); err != nil {
 		return plannedAction{}, err
@@ -96,7 +95,7 @@ func planProjectCreate(req actionRequest) (plannedAction, error) {
 	if _, err := os.Lstat(filepath.Join(parent, opts.name)); !os.IsNotExist(err) {
 		return plannedAction{}, fail("A file or folder named %s already exists, or the destination cannot be inspected. Nothing was changed.", opts.name)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if _, _, err := creationIdentity(ctx, parent); err != nil {
 		return plannedAction{}, err
@@ -175,17 +174,22 @@ func creationGitEnv(identity bool) []string {
 }
 
 var creationGit = func(ctx context.Context, dir string, identity bool, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := newDashboardCommand(ctx, append([]string{"git"}, args...)...)
 	cmd.Dir = dir
 	cmd.Env = creationGitEnv(identity)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = 250 * time.Millisecond
-	out, err := cmd.Output()
-	if err != nil {
+	// Only the two identity reads need stdout. Never accumulate output
+	// from initialization, remote setup, staging or the initial commit.
+	var out bytes.Buffer
+	writer := &previewLogWriter{out: &out, remaining: dashboardBatchLimit, cancel: cancel}
+	if identity {
+		cmd.Stdout = writer
+	}
+	if err := cmd.Run(); err != nil || writer.overflow || ctx.Err() != nil {
 		return "", fail("Git initialization or initial commit failed; check Git installation, disk space and permissions.")
 	}
-	return strings.TrimSpace(string(out)), nil
+	return strings.TrimSpace(out.String()), nil
 }
 
 func creationIdentity(ctx context.Context, parent string) (string, string, error) {

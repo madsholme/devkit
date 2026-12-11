@@ -89,7 +89,7 @@ func planActionContext(ctx context.Context, req actionRequest) (plannedAction, e
 		return planDocumentSaveContext(ctx, req)
 	}
 	if req.Action == "project-create" {
-		return planProjectCreate(req)
+		return planProjectCreate(ctx, req)
 	}
 	if req.Action == "container-start" {
 		return planContainerStart(ctx, req)

@@ -232,7 +232,7 @@ func TestProjectGitHubInitialPushSetsUpstream(t *testing.T) {
 
 func TestProjectGitHubActionCarriesPublicAndPush(t *testing.T) {
 	creationHost(t)
-	plan, err := planProjectCreate(actionRequest{Name: "app", GitHubOwner: "team", GitHubRepo: "demo", GitHubPublic: true, GitHubPush: true, AgentNotes: "private notes"})
+	plan, err := planProjectCreate(t.Context(), actionRequest{Name: "app", GitHubOwner: "team", GitHubRepo: "demo", GitHubPublic: true, GitHubPush: true, AgentNotes: "private notes"})
 	if err != nil {
 		t.Fatal(err)
 	}
