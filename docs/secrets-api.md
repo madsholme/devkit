@@ -74,6 +74,8 @@ Delete/restore and scope cleanup are two-step operations:
 {"operation":"delete","key":"APP_PASSWORD","confirm":"COPY_THE_RETURNED_CONFIRMATION"}
 ```
 
+A scope restore requires the original retirement owner. A token scoped to a child cannot restore the project that retired it. An operator must review the project restore separately.
+
 Inspect the first response before sending its exact confirmation. The same pattern applies to `restore`, `cleanup-retire`, `cleanup-restore` and `cleanup-purge`. A separate `cleanup-preview` can inspect the bound resource, but its confirmation does not authorize a different operation.
 
 **A 200 response can still be a preview.** A nonempty `confirmation` that differs from the submitted token requires a fresh decision. Show the revised resources, keys and deadlines, clear any prior success message and wait for approval. Never resubmit the new token automatically. On successful application the server may echo the submitted token or omit it.

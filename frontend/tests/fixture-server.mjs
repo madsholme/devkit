@@ -410,6 +410,11 @@ const demoDocuments = {
 function secretFixture(q, generation) {
   const reply = { context: { project: 'project1', root: q.root }, records: [] }
   const cleanup = { automatic: false, branch: '7d', worktree: '7d', project: '30d' }
+  if (q.operation === 'cleanup-status' && generation === '3') return { ...reply, resources: [
+    { id: 'project1', kind: 'project', name: 'atlas', state: 'retired', retired_by: 'project1' },
+    { id: 'work1', kind: 'worktree', name: 'feature', state: 'retired', retired_by: 'project1' },
+    { id: 'old', kind: 'branch', name: 'removed', state: 'destroyed' },
+  ] }
   if (q.operation === 'cleanup-config' && !q.cleanup) return { ...reply, cleanup }
   if (q.operation !== 'cleanup-retire' && q.operation !== 'cleanup-config') return reply
   const confirmation = q.operation + ':' + generation

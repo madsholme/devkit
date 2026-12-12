@@ -9,6 +9,9 @@ const management = ref<SecretReply['management']>({}), integrations = ref<NonNul
 const cleanup = ref<CleanupConfig>({ automatic: true, branch: '7d', worktree: '7d', project: '30d' })
 const backup = ref<BackupConfig>({ recipient: '', directory: '', daily: true, retain: 30 })
 const retired = ref<NonNullable<SecretReply['resources']>>([])
+const restoreOwners = computed(() => new Map(retired.value
+  .filter(item => item.state === 'retired' && item.id === item.retired_by)
+  .map(item => [item.id, `${item.kind} ${item.name}`])))
 const agents = ref<Record<string,string>>({})
 const image = ref(''), service = ref('cloudflare'), key = ref('token'), password = ref('')
 const error = ref(''), message = ref(''), busy = ref(false), pending = ref<ReturnType<typeof confirmationPreview>>()
@@ -81,8 +84,10 @@ onActivated(load); onDeactivated(reset); onBeforeUnmount(reset)
         </form>
         <Button v-if="cleanup.resume_after && !cleanup.resume_after.startsWith('0001-')" variant="outline" :disabled="busy" @click="action({ operation: 'cleanup-resume' })">Review overdue cleanup before resuming</Button>
         <ul><li v-for="item in retired" :key="item.id">{{ item.kind }} · {{ item.name }} · {{ item.state }} · {{ item.deadline || 'No expiry' }}
-          <Button variant="outline" :disabled="busy" @click="action({ operation: 'cleanup-restore', resource: item.id })">Preview restore</Button>
-          <Button variant="outline" :disabled="busy" @click="action({ operation: 'cleanup-purge', resource: item.id })">Preview permanent deletion</Button>
+          <Button v-if="item.state === 'retired' && item.id === item.retired_by" variant="outline" :disabled="busy" @click="action({ operation: 'cleanup-restore', resource: item.id })">Preview restore</Button>
+          <span v-else-if="item.state === 'retired' && item.retired_by && restoreOwners.has(item.retired_by)">Restore through {{ restoreOwners.get(item.retired_by) }}</span>
+          <span v-else-if="item.state === 'retired'">Review retirement ownership in cleanup status.</span>
+          <Button v-if="item.state === 'retired'" variant="outline" :disabled="busy" @click="action({ operation: 'cleanup-purge', resource: item.id })">Preview permanent deletion</Button>
         </li></ul>
       </section>
       <section class="workspace-surface"><h2>Encrypted backups</h2>

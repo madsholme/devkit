@@ -726,3 +726,29 @@ func TestSecretCleanupStatusOneInventoryPerBranch(t *testing.T) {
 		t.Fatalf("expected one inventory for both held keys, got %d", scans)
 	}
 }
+
+func TestSecretCleanupRestoreRetirementOwner(t *testing.T) {
+	secretFixture(t)
+	repo := newGitRepo(t)
+	run := cleanupTestRun(t, repo.root)
+	ids := run(secretRequest{Operation: "register"}).Context
+	run(secretRequest{Operation: "set", Scope: "worktree", Key: "KEY", Value: "one"})
+	repo.git("switch", "--detach")
+	cleanupTestConfirm(t, run, secretRequest{Operation: "cleanup-retire", Resource: ids.Project})
+	before := cleanupTestRegistry(t)
+	restore := secretRequest{Operation: "cleanup-restore", Root: repo.root, Resource: ids.Worktree}
+	if out, err := executeSecret(t.Context(), restore); err == nil || !strings.Contains(err.Error(), "owning project") || out.Confirmation != "" {
+		t.Errorf("child must direct the operator to the owning project without offering confirmation: %v", err)
+	}
+	if after := cleanupTestRegistry(t); after.Generation != before.Generation || after.Pending != nil {
+		t.Fatal("wrong-owner restore modified the registry")
+	}
+	cleanupTestConfirm(t, run, secretRequest{Operation: "cleanup-restore", Resource: ids.Project})
+	after := cleanupTestRegistry(t)
+	if after.Resources[ids.Worktree].State != "active" || after.Keys[secretKeyID(ids.Worktree, "KEY")].Deleted {
+		t.Fatal("project restore failed to recover child")
+	}
+	if out, err := executeSecret(t.Context(), restore); err == nil || out.Confirmation != "" {
+		t.Fatal("offered restore for an active scope")
+	}
+}

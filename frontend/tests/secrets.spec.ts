@@ -316,3 +316,14 @@ test('failed owner checks leave branch selection available and retirement disabl
   }
   await expect(panel.getByRole('button', { name: 'Delete' })).toBeDisabled()
 })
+
+test('settings offers restore only on the retirement owner', async ({ page, context, baseURL }) => {
+  await context.addCookies([{ name: 'fixture', value: 'signed', url: baseURL! }, { name: 'secretGeneration', value: '3', url: baseURL! }])
+  await page.goto('/#/settings/secrets')
+  const rows = page.getByRole('listitem')
+  await expect(rows.filter({ hasText: 'project · atlas' }).getByRole('button', { name: 'Preview restore' })).toBeVisible()
+  const child = rows.filter({ hasText: 'worktree · feature' })
+  await expect(child).toContainText('Restore through project atlas')
+  await expect(child.getByRole('button', { name: 'Preview restore' })).toHaveCount(0)
+  await expect(rows.filter({ hasText: 'branch · removed' }).getByRole('button')).toHaveCount(0)
+})

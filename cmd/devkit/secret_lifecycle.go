@@ -353,6 +353,19 @@ func executeCleanup(ctx context.Context, r *secretRegistry, q secretRequest) (se
 	if v == nil || v.State == "destroyed" {
 		return out, fail("Unknown or permanently deleted resource")
 	}
+	// A restore only touches entries retired by the requested scope. Do
+	// not acknowledge a no-op or silently widen it to a project restore.
+	if q.Operation == "cleanup-restore" {
+		if v.State != "retired" {
+			return out, fail("Only a retired resource can be restored")
+		}
+		if v.RetiredBy != v.ID {
+			if v.Kind != "project" && v.RetiredBy != "" && v.RetiredBy == v.Project {
+				return out, fail("Restore the owning project to recover this resource")
+			}
+			return out, fail("Cannot verify retirement ownership. Review cleanup status")
+		}
+	}
 	affected := affectedSecretResources(r, v.ID)
 	out.Resources = affected
 	out.Records = cleanupRecords(r, affected, "")
