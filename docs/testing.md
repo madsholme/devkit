@@ -111,6 +111,33 @@ credential isolation. A separate transport with a short idle timeout must close
 its idle connection. Production limits are 30 seconds idle, 16 idle connections
 overall, four idle and eight concurrent connections per host.
 
+## Cleanup and client acceptance
+
+The [repair plan](plans/2026-12-12-cleanup-and-client-v1.md) records the
+revision and results for the 2026-12-12 checks. Use disposable state and an
+isolated Docker daemon. An offline daemon needs the exact configured OpenBao
+and Traefik images in advance, including the pinned Traefik tag for encrypted
+recovery. The preview fixture also uses a local Python image.
+
+- Preview acceptance checks container IDs after stop, preserved state after
+  restart, verified saved rows in both CLI reports and absence after removal.
+  Failed rebuild and same-candidate recovery must retain the data sentinel.
+- VM lifecycle acceptance verifies that a delayed replacement leaves its
+  registration intact. Run shutdown with both socket modes. Unreadable guest
+  working directories and incomplete provider inventories are covered by Go
+  fixtures. Real guests must exit through ACPI without losing their disks.
+- OpenBao acceptance exercises a one-hour project deadline with a protected
+  worktree and verifies recovery of the original key. The encrypted restore
+  runner also checked cutover, rollback, preserved token revocations and
+  disabled automation. Guided setup and terminal checks used synthetic input.
+- The dashboard tests require renewed confirmation after a registry change,
+  reject stale owner selections and offer restore only through the retirement
+  owner. Compare the production output against the embedded files.
+
+All these checks passed. The isolated daemon ended with no containers,
+volumes or custom networks and no temporary QEMU process remained. The
+tests did not exercise a live server, public ACME or real DNS enrollment.
+
 ## Review regression checks
 
 Run `go test -race -count=1 ./...` for the integrated suite. For a faster

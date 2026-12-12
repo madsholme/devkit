@@ -1,6 +1,6 @@
 # Devkit cleanup and client repairs — design v1
 
-Proposed 2026-12-12 against `6ec3a76`. [Implementation plan](2026-12-12-cleanup-and-client-v1.md).
+Implemented 2026-12-12. Review baseline `6ec3a76`. [Implementation plan](2026-12-12-cleanup-and-client-v1.md).
 The [previous repairs](2026-12-11-review-fixes-v1.md) remain completed. This effort covers the subsequent QEMU, OpenBao, Docker and client review.
 
 ## Evidence and limits
@@ -11,7 +11,7 @@ Separate disposable probes showed that a project cascade could retire a checked-
 
 ## Required behavior
 
-These numbers follow the finding table in the review. The [secret policy](../secrets.md), [token contract](../secrets-api.md), [QEMU cleanup](../adr/0006-explicit-qemu-cleanup.md), [native shutdown](../adr/0007-native-resource-shutdown.md), [CLI reports](../adr/0020-agent-cli-observability.md) and [ownership rules](../adr/0021-cleanup-ownership-and-dashboard-reads.md) remain in force subject to the narrow proposed extension below.
+These numbers follow the finding table in the review. The [secret policy](../secrets.md), [token contract](../secrets-api.md), [QEMU cleanup](../adr/0006-explicit-qemu-cleanup.md), [native shutdown](../adr/0007-native-resource-shutdown.md), [CLI reports](../adr/0020-agent-cli-observability.md) and [ownership rules](../adr/0021-cleanup-ownership-and-dashboard-reads.md) remain in force subject to the [verified relative QMP extension](../adr/0022-relative-qmp-shutdown.md).
 
 | ID | Priority | Observable outcome |
 | --- | --- | --- |
@@ -35,4 +35,4 @@ These numbers follow the finding table in the review. The [secret policy](../sec
 
 ## Delivery boundary
 
-Use disposable credentials, repositories, VM processes and Docker resources for testing. The plan does not authorize implementation, a server rollout, guest shutdown, cleanup of existing resources, enabling automation or restoring backups. Verify the actual CLI path and revision during any later installation. Publish release notes about mixed client versions, pending cleanup and the limits of recovery.
+Use disposable credentials, repositories, VM processes and Docker resources for testing. The implementation request covered code and isolated verification. A server rollout, live guest shutdown, cleanup of existing resources, changes to automation and recovery of live backups require separate authorization. Verify the actual CLI path and revision during any later installation. Publish release notes about mixed client versions, pending cleanup and the limits of recovery.
