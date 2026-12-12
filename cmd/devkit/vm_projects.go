@@ -239,14 +239,24 @@ func readVMProjects(roots []string) ([]projectConfig, []string) {
 			}
 		}
 	}
+	// Check the complete set before managedVMs truncates its display rows.
+	// An omitted adapter must never yield a native stop capability.
+	controls := 0
+	needsLibvirt := false
 	for _, project := range projects {
 		for _, selector := range project.VMs {
-			if selector.Control != nil && selector.Control.LibvirtURI != "" {
-				if _, err := exec.LookPath("virsh"); err != nil {
-					warnings = append(warnings, "Cannot verify configured libvirt ownership without virsh.")
-				}
-				return projects, warnings
+			if selector.Control != nil {
+				controls++
+				needsLibvirt = needsLibvirt || selector.Control.LibvirtURI != ""
 			}
+		}
+	}
+	if controls > maxVMControls {
+		warnings = append(warnings, vmControlLimitNote)
+	}
+	if needsLibvirt {
+		if _, err := exec.LookPath("virsh"); err != nil {
+			warnings = append(warnings, "Cannot verify configured libvirt ownership without virsh.")
 		}
 	}
 	return projects, warnings

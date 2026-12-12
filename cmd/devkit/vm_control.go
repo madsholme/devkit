@@ -11,6 +11,9 @@ import (
 	"time"
 )
 
+const maxVMControls = 128
+const vmControlLimitNote = "Too many managed VMs; limit discovered control definitions to 128."
+
 // Control is opt-in. A project mapping by itself never authorizes a mutation.
 type vmControl struct {
 	Start          string `json:"start,omitempty"`
@@ -198,10 +201,10 @@ func managedVMs(ctx context.Context, rows []virtualMachine, projects []projectCo
 				t.vm.PID = 0
 			}
 			targets = append(targets, t)
-			if len(targets) > 128 {
+			if len(targets) > maxVMControls {
 				for i := range targets {
 					targets[i].vm.Actions = []string{}
-					targets[i].vm.ControlNote = "Too many managed VMs; limit discovered control definitions to 128."
+					targets[i].vm.ControlNote = vmControlLimitNote
 				}
 				return targets
 			}

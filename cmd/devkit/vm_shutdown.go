@@ -119,6 +119,8 @@ func liveVMControlID(v virtualMachine) string {
 	return "live-" + digest(v.Source, v.UUID, strconv.Itoa(v.PID), strconv.FormatUint(v.start, 10), v.qmp)
 }
 
+const qmpUnavailableNote = "Cannot verify a unique local QMP Unix socket. Configure one absolute server path on the next launch or use a lifecycle adapter."
+
 func addLiveVMControls(v *virtualMachine) {
 	if v.ControlID != "" {
 		return
@@ -131,7 +133,7 @@ func addLiveVMControls(v *virtualMachine) {
 		v.ControlID = id
 		v.Actions = []string{"stop"}
 	} else {
-		v.ControlNote = "Cannot verify a unique local QMP Unix socket. Configure one absolute server path on the next launch or use a lifecycle adapter."
+		v.ControlNote = qmpUnavailableNote
 	}
 }
 

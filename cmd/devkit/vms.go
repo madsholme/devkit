@@ -1006,9 +1006,13 @@ func (v *vmInventory) snapshot(ctx context.Context) vmSnapshot {
 		}
 	}
 	rows = appendManagedVMs(rows, targets)
-	if len(warnings) == 0 {
-		for i := range rows {
-			addLiveVMControls(&rows[i])
+	for i := range rows {
+		vm := &rows[i]
+		if len(warnings) == 0 {
+			addLiveVMControls(vm)
+		} else if vm.ControlID == "" && vm.qmpRelative != "" && vm.qmp == "" {
+			// A deleted cwd can block both discovery and QMP resolution.
+			vm.ControlNote = qmpUnavailableNote
 		}
 	}
 	host := cfg.TailscaleIP

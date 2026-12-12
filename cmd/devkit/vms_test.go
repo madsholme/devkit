@@ -535,3 +535,84 @@ func assertNoQMPDial(t *testing.T, listener *net.UnixListener) {
 		t.Fatal(err)
 	}
 }
+
+func TestLiveVMControlLimit(t *testing.T) {
+	// Two valid recipes jointly exceed the host limit. The final guest
+	// must never fall back to native control when adapters are truncated.
+	t.Chdir(t.TempDir())
+	t.Setenv("DEVKIT_CONFIG_DIR", t.TempDir())
+	cleanupTools(t)
+	first, last := t.TempDir(), t.TempDir()
+	if err := writeConfigFile(map[string]any{"vm_projects": []string{first, last}, "tailscale_ip": "100.64.0.1"}); err != nil {
+		t.Fatal(err)
+	}
+	write := func(root, project string, names ...string) {
+		t.Helper()
+		cfg := projectConfig{Project: project}
+		for _, name := range names {
+			cfg.VMs = append(cfg.VMs, vmSelector{Name: name, Control: &vmControl{Start: "start", Stop: "stop"}})
+		}
+		raw, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "devkit.json"), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	names := make([]string, 128)
+	for i := range names {
+		names[i] = "other-" + strconv.Itoa(i)
+	}
+	write(first, "first", names...)
+	server, _ := fakeQMP(t, "running", false)
+	observed := qmpProcessFixture(t, filepath.Dir(server.qmp), "unix:qmp,server=on")
+	id := liveVMControlID(observed)
+	ctx := context.Background()
+	if _, err := resolveLiveVM(ctx, id); err != nil {
+		t.Fatalf("unmanaged guest unavailable at exact control limit: %v", err)
+	}
+	write(last, "last", "penultimate", "guest")
+	snap := newVMInventory().snapshot(ctx)
+	if !strings.Contains(strings.Join(snap.Warnings, " "), "128") {
+		t.Error("over-limit inventory lacked a warning")
+	}
+	found := false
+	for _, v := range snap.VMs {
+		if v.Name == "guest" {
+			found = true
+		}
+		if len(v.Actions) != 0 || strings.HasPrefix(v.ControlID, "live-") {
+			t.Errorf("over-limit inventory offered controls for %q", v.Name)
+		}
+	}
+	if !found {
+		t.Error("lost running guest from over-limit inventory")
+	}
+	if _, err := resolveLiveVM(ctx, id); err == nil {
+		t.Fatal("accepted a stale native action for the 130th configured guest")
+	}
+}
+
+func TestQMPDeletedCwdSnapshot(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("DEVKIT_CONFIG_DIR", t.TempDir())
+	cleanupTools(t)
+	if err := writeConfigFile(map[string]any{"tailscale_ip": "100.64.0.1"}); err != nil {
+		t.Fatal(err)
+	}
+	cwd := t.TempDir() + " (deleted)"
+	qmpProcessFixture(t, cwd, "unix:private.sock,server=on")
+	snap := newVMInventory().snapshot(context.Background())
+	if len(snap.VMs) != 1 || len(snap.Warnings) == 0 {
+		t.Fatal("expected a partial inventory with one guest")
+	}
+	v := snap.VMs[0]
+	if v.ControlID != "" || len(v.Actions) != 0 || !strings.Contains(v.ControlNote, "absolute") || !strings.Contains(v.ControlNote, "next launch") {
+		t.Fatalf("partial inventory must retain future launch guidance and withhold actions: %q, %v", v.ControlNote, v.Actions)
+	}
+	raw, err := json.Marshal(snap)
+	if err != nil || strings.Contains(string(raw), cwd) || strings.Contains(string(raw), "private.sock") {
+		t.Fatal("partial inventory leaked QMP metadata")
+	}
+}

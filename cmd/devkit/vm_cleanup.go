@@ -31,17 +31,6 @@ func vmCleanupCatalog(ctx context.Context) ([]vmCleanupTarget, error) {
 	if err != nil {
 		return nil, err
 	}
-	controls := 0
-	for _, cfg := range projects {
-		for _, selector := range cfg.VMs {
-			if selector.Control != nil {
-				controls++
-			}
-		}
-	}
-	if controls > 128 {
-		return nil, fail("Too many managed VMs; limit discovered control definitions to 128 before cleanup.")
-	}
 	var targets []vmCleanupTarget
 	for _, cfg := range projects {
 		for _, s := range cfg.VMs {
