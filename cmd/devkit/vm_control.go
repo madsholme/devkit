@@ -95,6 +95,13 @@ func vmControlState(ctx context.Context, t vmTarget) (string, error) {
 	c := t.selector.Control
 	if c.LibvirtURI == "" {
 		rows, warnings := vmControlProcesses()
+		if t.vm.PID > 0 {
+			for _, row := range rows {
+				if t.selector.matches(row) && (row.PID != t.vm.PID || row.start != t.vm.start) {
+					return "", fail("VM process changed; inspect the replacement before retrying.")
+				}
+			}
+		}
 		return processControlState(t.selector, rows, warnings)
 	}
 	out, err := vmProbe(ctx, "virsh", "--readonly", "--connect", c.LibvirtURI, "domstate", strings.ToLower(t.selector.UUID))
@@ -224,27 +231,43 @@ func appendManagedVMs(rows []virtualMachine, targets []vmTarget) []virtualMachin
 	return result
 }
 
-func vmControlCatalog(ctx context.Context) ([]vmTarget, error) {
+// Display inventory can show partial results. A mutation requires complete
+// evidence from every enabled provider and recipe source.
+func (sources vmDiscoverySources) mutationInventory(ctx context.Context) ([]virtualMachine, []projectConfig, error) {
 	cfg, err := loadHostConfig()
+	if err != nil {
+		return nil, nil, err
+	}
+	rows, warnings := vmControlProcesses()
+	if len(warnings) > 0 {
+		return nil, nil, fail("QEMU inventory is incomplete; check process access before controlling VMs.")
+	}
+	if sources.libvirt {
+		domains, problems := libvirtVMs(ctx)
+		if len(problems) > 0 {
+			return nil, nil, fail("Cannot verify libvirt ownership; check both local virsh inventories.")
+		}
+		rows = mergeVMs(rows, domains)
+	}
+	roots, warnings := sources.projectRoots(ctx, cfg, rows)
+	if len(warnings) > 0 {
+		return nil, nil, fail("VM project discovery is incomplete: %s", warnings[0])
+	}
+	projects, problems := readVMProjects(roots)
+	if len(problems) > 0 {
+		return nil, nil, fail("VM recipe discovery is incomplete: %s", problems[0])
+	}
+	return rows, projects, ctx.Err()
+}
+
+func vmControlCatalog(ctx context.Context) ([]vmTarget, error) {
+	rows, projects, err := vmSources().mutationInventory(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if _, warnings := projectDirectories(cfg); len(warnings) > 0 {
-		return nil, fail("Project directory discovery is incomplete; fix projects_dir before controlling VMs.")
-	}
-	processes, warnings := vmControlProcesses()
-	domains := []virtualMachine{}
-	if _, err := exec.LookPath("virsh"); err == nil {
-		domains, _ = libvirtVMs(ctx)
-	}
-	rows := mergeVMs(processes, domains)
-	roots, _ := vmProjectRoots(ctx, cfg, rows)
-	projects, problems := readVMProjects(roots)
-	if len(problems) > 0 {
-		return nil, fail("A VM project recipe is invalid, unreadable or beyond the discovery limit; fix it before controlling VMs.")
-	}
 	assignVMProjects(rows, projects)
-	return managedVMs(ctx, rows, projects, warnings), nil
+	targets := managedVMs(ctx, rows, projects, nil)
+	return targets, ctx.Err()
 }
 
 func resolveVMControl(ctx context.Context, target string) (vmTarget, error) {
@@ -369,6 +392,8 @@ func operateVM(ctx context.Context, t vmTarget, action string) error {
 		if err := vmStep(ctx, t, "stop"); err != nil {
 			return err
 		}
+		// The requested restart must launch a new process.
+		t.vm = virtualMachine{}
 		return vmStep(ctx, t, "start")
 	default:
 		return fail("Unsupported VM action.")

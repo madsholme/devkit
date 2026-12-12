@@ -164,6 +164,34 @@ with socket.socket(socket.AF_UNIX) as s:
             original_recipe = recipe_path.read_bytes()
             assert 'dry run' in run('cleanup', '--vm', name)
             assert recipe_path.read_bytes() == original_recipe and vm()['pid'] == cleanup_pid
+
+            # Simulate an external supervisor after QEMU exits. Run the replacement
+            # from this harness so there is no detached relaunch job to outlive it.
+            control = recipe['vms'][0]['control']
+            control['stop'] = 'python3 stop.py && touch stopped'
+            control['purge'] = 'touch purged'
+            recipe_path.write_text(json.dumps(recipe))
+            guarded_recipe = recipe_path.read_bytes()
+            with subprocess.Popen([binary, 'cleanup', '--vm', name, '--purge', '--yes'],
+                                  cwd=root, env=env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True) as cleanup:
+                for _ in range(200):
+                    if (root / 'stopped').exists() and not (root / 'guest.pid').exists():
+                        break
+                    time.sleep(.025)
+                else:
+                    raise AssertionError('fixture QEMU did not exit')
+                time.sleep(.6)
+                subprocess.run(start, cwd=root, env=env, check=True, timeout=5)
+                out, err = cleanup.communicate(timeout=15)
+                assert cleanup.returncode != 0 and 'after 0 completed' in err, (out, err)
+            replacement = vm()
+            assert replacement['state'] == 'running' and replacement['pid'] != cleanup_pid
+            assert recipe_path.read_bytes() == guarded_recipe and not (root / 'purged').exists()
+            assert hashlib.sha256(disk.read_bytes()).hexdigest() == original
+            control['stop'] = 'python3 stop.py'
+            del control['purge']
+            recipe_path.write_bytes(original_recipe)
             run('cleanup', '--vm', name, '--yes')
             assert registered() == []
             assert hashlib.sha256(disk.read_bytes()).hexdigest() == original
@@ -211,7 +239,7 @@ with socket.socket(socket.AF_UNIX) as s:
             assert sum(e['action'] == 'vm-cleanup' and e['ok'] for e in events) == 5
             assert sum(e['action'] == 'vm-purge' and e['ok'] for e in events) == 2
             assert any(e['action'] == 'vm-cleanup' and not e['ok'] for e in events)
-            print('PASS: named/project cleanup, no-op dry runs, retained disk hashes, explicit purge, partial failure/retry, removed inventory and cleanup history')
+            print('PASS: named/project cleanup, delayed replacement guard, no-op dry runs, retained disk hashes, explicit purge, partial failure/retry, removed inventory and cleanup history')
             print('PASS: stopped inventory, real QEMU launch/idempotence/restart/stop, failed-stop guard, retained disk, stable ID, private metadata, history and authenticated HTTP jobs/cache refresh')
         finally:
             if server is not None:

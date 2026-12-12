@@ -289,7 +289,8 @@ For a VM-only project outside projects_dir (particularly libvirt), add its direc
 ```
 
 These must be absolute paths or start with `~/`, with at most 128 directories.
-Docker discovery is bounded and optional; errors leave other sources usable.
+Docker discovery is bounded and optional. A failed discovery probe leaves other
+sources visible for inspection, but disables VM actions until discovery succeeds.
 At most 128 unique recipes are read per inventory refresh. Recipes can use the
 legacy `devbox.json` name. Configuration edits take effect on the next refresh
 (the inventory cache lasts five seconds); there is no VM or dashboard restart.
@@ -404,7 +405,14 @@ A stopped plain mapping can be removed without lifecycle commands. A running gue
 needs its own configured stop adapter; plain mappings alone never permit cleanup to
 terminate it. If any selected guest has missing authority, conflicting definitions,
 unreadable inventory or an unsafe recipe, the whole batch is blocked before changes.
-Libvirt-controlled/observed guests are not supported by cleanup; use their existing manager.
+Use the existing manager for libvirt guests. Cleanup only handles standalone QEMU.
+
+Both dry run and apply require complete discovery. Check the configured project
+directories and harness worktree glob, Docker worktree labels, and access to both
+local libvirt inventories when a probe fails. A standalone host can omit Docker
+and virsh if those integrations are unused. Cleanup blocks if a configured tool
+is missing, a probe fails, or a tool disappears during cleanup. An empty harness
+glob is fine as long as every matching directory can be inspected.
 
 For optional data removal, add `purge` to the existing standalone control block:
 
@@ -429,8 +437,14 @@ variables and bounded process-group execution as the other lifecycle adapters. I
 runs only with `--purge --yes`, after the guest is confirmed stopped. Libvirt control
 blocks cannot include it.
 
-Cleanup shares the lifecycle lock, checks fresh process identities and registrations,
-and preserves unrelated recipe fields, VM entries and file permissions when writing.
+Cleanup holds the lifecycle lock and rechecks process identities and registrations
+before each change. After a stop it samples QEMU processes every 250 ms for at
+least two seconds, with a five-second verification budget. A replacement blocks
+purge and removal without another stop attempt. Cleanup checks again after purge
+before replacing the recipe. A supervisor can still relaunch a guest later.
+The stop adapter must disable any automatic relaunch before it returns.
+
+Cleanup preserves unrelated recipe fields, VM entries and file permissions when writing.
 Symlink recipes are refused; the legacy `devbox.json` filename is retained. JSON
 formatting/key order may change. After registration removal the stopped VM disappears
 from inventory; starting it through devkit again requires restoring its mapping and

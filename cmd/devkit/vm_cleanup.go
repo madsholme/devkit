@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -17,6 +16,7 @@ import (
 // delegated to a trusted project adapter after the guest is confirmed stopped.
 type vmCleanupTarget struct {
 	vmTarget
+	sources vmDiscoverySources
 	problem string
 }
 type vmCleanupRecipe struct {
@@ -26,30 +26,10 @@ type vmCleanupRecipe struct {
 }
 
 func vmCleanupCatalog(ctx context.Context) ([]vmCleanupTarget, error) {
-	cfg, err := loadHostConfig()
+	sources := vmSources()
+	rows, projects, err := sources.mutationInventory(ctx)
 	if err != nil {
 		return nil, err
-	}
-	if _, warnings := projectDirectories(cfg); len(warnings) > 0 {
-		return nil, fail("Project directory discovery is incomplete; fix projects_dir before cleanup.")
-	}
-	for _, root := range cfg.VMProjects {
-		if info, err := os.Stat(expandHome(root)); err != nil || !info.IsDir() {
-			return nil, fail("A vm_projects directory is unavailable; fix it before cleanup.")
-		}
-	}
-	rows, warnings := vmControlProcesses()
-	if len(warnings) > 0 {
-		return nil, fail("QEMU inventory is incomplete; refusing cleanup.")
-	}
-	if _, err := exec.LookPath("virsh"); err == nil {
-		domains, _ := libvirtVMs(ctx)
-		rows = mergeVMs(rows, domains)
-	}
-	roots, _ := vmProjectRoots(ctx, cfg, rows)
-	projects, problems := readVMProjects(roots)
-	if len(problems) > 0 {
-		return nil, fail("VM recipe discovery is incomplete; fix invalid or unreadable recipes before cleanup.")
 	}
 	controls := 0
 	for _, cfg := range projects {
@@ -69,7 +49,7 @@ func vmCleanupCatalog(ctx context.Context) ([]vmCleanupTarget, error) {
 				return nil, err
 			}
 			id := "vm-" + digest(cfg.root, s.key())
-			t := vmCleanupTarget{vmTarget: vmTarget{
+			t := vmCleanupTarget{sources: sources, vmTarget: vmTarget{
 				root: cfg.root, project: cfg.Project, selector: s,
 				vm: virtualMachine{ID: id, ControlID: id, Name: firstOf(s.Name, s.UUID), State: "stopped", Source: "qemu"},
 			}}
@@ -168,7 +148,7 @@ func (r *vmCleanupRecipe) check() error {
 	return nil
 }
 
-func (r *vmCleanupRecipe) remove(s vmSelector) error {
+func (r *vmCleanupRecipe) remove(s vmSelector, verify func() error) error {
 	if err := r.check(); err != nil {
 		return err
 	}
@@ -228,6 +208,9 @@ func (r *vmCleanupRecipe) remove(s vmSelector) error {
 	if err = f.Close(); err != nil {
 		return err
 	}
+	if err = verify(); err != nil {
+		return err
+	}
 	if err = r.check(); err != nil {
 		return err
 	}
@@ -244,12 +227,19 @@ func (r *vmCleanupRecipe) remove(s vmSelector) error {
 func freshCleanupTarget(t vmCleanupTarget, purge bool) (vmCleanupTarget, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
+	return freshCleanupTargetContext(ctx, t, purge)
+}
+
+func freshCleanupTargetContext(ctx context.Context, t vmCleanupTarget, purge bool) (vmCleanupTarget, error) {
 	targets, err := vmCleanupCatalog(ctx)
 	if err != nil {
 		return t, err
 	}
 	for _, fresh := range targets {
 		if fresh.vm.ControlID == t.vm.ControlID {
+			if fresh.sources != t.sources {
+				return t, fail("Docker or libvirt discovery changed during cleanup; verify both sources before retrying.")
+			}
 			before, after := t.selector.Control, fresh.selector.Control
 			if fresh.project != t.project || fresh.selector.Name != t.selector.Name || fresh.selector.UUID != t.selector.UUID ||
 				(before == nil) != (after == nil) || (before != nil && after != nil && *before != *after) {
@@ -262,6 +252,60 @@ func freshCleanupTarget(t vmCleanupTarget, purge bool) (vmCleanupTarget, error) 
 		}
 	}
 	return t, fail("VM registration disappeared; rerun cleanup.")
+}
+
+// A supervisor may relaunch its guest after the stop command returns. Poll
+// processes only during the settling window, then check all claims again. A
+// replacement is a failure, never a request to stop the new instance.
+func waitCleanupAbsent(ctx context.Context, t vmCleanupTarget, purge bool) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if t.vm.State != "stopped" {
+		var since time.Time
+		for {
+			if err := cleanupProcessAbsent(t); err != nil {
+				return err
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if since.IsZero() {
+				since = time.Now()
+			}
+			if time.Since(since) >= 2*time.Second {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(250 * time.Millisecond):
+			}
+		}
+	}
+	fresh, err := freshCleanupTargetContext(ctx, t, purge)
+	if err != nil {
+		return err
+	}
+	if fresh.vm.State != "stopped" {
+		return fail("VM became active during cleanup; retaining registration.")
+	}
+	// The Docker and libvirt probes may have taken time since the process scan.
+	if err := cleanupProcessAbsent(t); err != nil {
+		return err
+	}
+	return ctx.Err()
+}
+
+func cleanupProcessAbsent(t vmCleanupTarget) error {
+	rows, warnings := vmControlProcesses()
+	state, err := processControlState(t.selector, rows, warnings)
+	if err != nil {
+		return err
+	}
+	if state != "stopped" {
+		return fail("VM became active during cleanup; retaining registration.")
+	}
+	return nil
 }
 
 func applyVMCleanup(t vmCleanupTarget, r *vmCleanupRecipe, purge bool) error {
@@ -284,18 +328,13 @@ func applyVMCleanup(t vmCleanupTarget, r *vmCleanupRecipe, purge bool) error {
 		}
 		happened("vm-stop", t.vm.ControlID, t.project+" / "+t.vm.Name+" (cleanup)")
 	}
-	// Confirm absence again, including conflicts introduced while stopping.
-	fresh, err = freshCleanupTarget(t, purge)
-	if err != nil {
-		return err
-	}
-	if fresh.vm.State != "stopped" {
-		return fail("VM is still active; registration and data retained.")
-	}
-	if err := r.check(); err != nil {
-		return err
-	}
 	if purge {
+		if err := waitCleanupAbsent(context.Background(), t, true); err != nil {
+			return err
+		}
+		if err := r.check(); err != nil {
+			return err
+		}
 		c := t.selector.Control
 		ctx, cancel := context.WithTimeout(context.Background(), c.timeout())
 		opts := runOpts{dir: t.root, env: withEnv(os.Environ(), map[string]string{
@@ -308,15 +347,12 @@ func applyVMCleanup(t vmCleanupTarget, r *vmCleanupRecipe, purge bool) error {
 			return err
 		}
 		happened("vm-purge", t.vm.ControlID, t.project+" / "+t.vm.Name)
-		fresh, err = freshCleanupTarget(t, purge)
-		if err != nil {
-			return err
-		}
-		if fresh.vm.State != "stopped" {
-			return fail("VM became active during purge; retaining its registration. Inspect adapter effects before retrying.")
-		}
+		// The stop has already settled. Recheck all claims after purge.
+		t.vm.State = "stopped"
 	}
-	if err := r.remove(t.selector); err != nil {
+	if err := r.remove(t.selector, func() error {
+		return waitCleanupAbsent(context.Background(), t, purge)
+	}); err != nil {
 		return err
 	}
 	happened("vm-cleanup", t.vm.ControlID, t.project+" / "+t.vm.Name)

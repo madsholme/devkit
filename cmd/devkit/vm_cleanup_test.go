@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 func cleanupFixture(t *testing.T, entries string) string {
@@ -413,5 +415,258 @@ func TestVMCleanupKeepsLifecycleDefinitionLimit(t *testing.T) {
 	}
 	if len(cleanupEntries(t, root)) != 1 {
 		t.Fatal("registration removed")
+	}
+}
+
+func cleanupTools(t *testing.T, tools ...string) string {
+	t.Helper()
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	for _, name := range []string{"DOCKER_HOST", "DOCKER_CONTEXT", "LIBVIRT_DEFAULT_URI"} {
+		t.Setenv(name, "")
+	}
+	for _, tool := range tools {
+		if err := os.WriteFile(filepath.Join(bin, tool), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return bin
+}
+
+func TestVMCleanupIncompleteDiscovery(t *testing.T) {
+	for _, tc := range []struct{ kind, want string }{
+		{"docker", "Docker"}, {"virsh", "libvirt"}, {"truncated", "libvirt"},
+		{"configured-libvirt", "libvirt"}, {"configured-docker", "Docker"},
+		{"missing-root", "vm_projects"}, {"unreadable-recipe", "recipe"},
+		{"harness", "harness"}, {"harness-unreadable", "harness"}, {"conflict", "conflict"}, {"docker-root", "discover"},
+		{"broken-legacy", "recipe"}, {"broken-modern", "recipe"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			root := cleanupFixture(t, `{"name":"a","control":{"start":"launch","stop":"shutdown","purge":"purge-a"}}`)
+			cleanupTools(t, "docker", "virsh")
+			other := t.TempDir()
+			cfg := map[string]any{"vm_projects": []string{root, other}}
+			switch tc.kind {
+			case "configured-libvirt":
+				cleanupTools(t)
+				if err := os.WriteFile(filepath.Join(other, "devkit.json"), []byte(`{"project":"other","vms":[{"uuid":"aaaaaaaa-1111-1111-1111-111111111111","control":{"libvirt_uri":"qemu:///session"}}]}`), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "configured-docker":
+				cleanupTools(t)
+				t.Setenv("DOCKER_HOST", "unix:///PRIVATE")
+			case "missing-root":
+				cfg["vm_projects"] = []string{root, filepath.Join(other, "gone")}
+			case "unreadable-recipe":
+				if err := os.Symlink("devkit.json", filepath.Join(other, "devkit.json")); err != nil {
+					t.Fatal(err)
+				}
+			case "broken-legacy", "broken-modern":
+				file := "devkit.json"
+				if tc.kind == "broken-legacy" {
+					file = "devbox.json"
+				}
+				if err := os.Symlink("missing.json", filepath.Join(other, file)); err != nil {
+					t.Fatal(err)
+				}
+			case "harness-unreadable":
+				// A symlink loop reliably fails directory reads even when tests run as root.
+				if err := os.Symlink("team", filepath.Join(other, "team")); err != nil {
+					t.Fatal(err)
+				}
+				cfg["harness"] = map[string]string{"worktrees": filepath.Join(other, "*", "*")}
+			case "harness":
+				cfg["harness"] = map[string]string{"worktrees": filepath.Join(other, "[")}
+			case "conflict":
+				if err := os.WriteFile(filepath.Join(other, "devkit.json"), []byte(`{"project":"other","vms":[{"name":"a"}]}`), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := writeConfigFile(cfg); err != nil {
+				t.Fatal(err)
+			}
+			swap(t, &vmProbe, func(ctx context.Context, args ...string) (string, error) {
+				if args[0] == tc.kind {
+					return "", errors.New("PRIVATE")
+				}
+				if args[0] == "docker" && tc.kind == "docker-root" {
+					return filepath.Join(other, "missing"), nil
+				}
+				if args[0] == "virsh" && tc.kind == "truncated" {
+					if args[4] == "list" {
+						return strings.Repeat("aaaaaaaa-1111-1111-1111-111111111111\n", 129), nil
+					}
+					return "<domain><name>other</name><uuid>aaaaaaaa-1111-1111-1111-111111111111</uuid></domain>", nil
+				}
+				return "", nil
+			})
+			swap(t, &vmControlRun, func(context.Context, []string, runOpts) error {
+				t.Fatal("adapter invoked despite incomplete discovery")
+				return nil
+			})
+			path := filepath.Join(root, "devkit.json")
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"--project", "test", "--purge"}
+			for _, apply := range []bool{false, true} {
+				if apply {
+					args = append(args, "--yes")
+				}
+				out, err := cleanupCall(t, args...)
+				diagnostic := out + fmt.Sprint(err)
+				if err == nil || !strings.Contains(diagnostic, tc.want) || strings.Contains(diagnostic, "PRIVATE") {
+					t.Errorf("apply=%t expected %s blocker, got %s", apply, tc.want, diagnostic)
+				}
+				if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) {
+					t.Fatal("recipe changed", err)
+				}
+			}
+			if tc.kind == "configured-libvirt" {
+				snapshot := newVMInventory().snapshot(context.Background())
+				if len(snapshot.Warnings) == 0 || len(snapshot.VMs) != 2 {
+					t.Error("missing libvirt tooling did not produce partial inventory with warnings")
+				}
+				for _, vm := range snapshot.VMs {
+					if len(vm.Actions) > 0 {
+						t.Error("partial inventory advertised VM controls")
+					}
+				}
+			}
+			if tc.kind != "conflict" {
+				if _, err := vmControlCatalog(context.Background()); err == nil {
+					t.Fatal("lifecycle actions allowed without complete evidence")
+				}
+			}
+		})
+	}
+}
+
+func TestVMCleanupStandaloneWithoutOptionalTools(t *testing.T) {
+	root := cleanupFixture(t, `{"name":"plain"}`)
+	cleanupTools(t)
+	if err := writeConfigFile(map[string]any{"harness": map[string]string{"worktrees": filepath.Join(t.TempDir(), "*", "*")}}); err != nil {
+		t.Fatal(err)
+	}
+	swap(t, &vmProbe, func(context.Context, ...string) (string, error) {
+		t.Fatal("standalone cleanup used an optional probe")
+		return "", nil
+	})
+	if _, err := cleanupCall(t, "--vm", "plain", "--yes"); err != nil || len(cleanupEntries(t, root)) != 0 {
+		t.Fatal("plain registration retained", err)
+	}
+}
+
+func TestVMCleanupDelayedReplacement(t *testing.T) {
+	for _, kind := range []string{"replace", "purge", "timeout", "lost-discovery", "stable"} {
+		t.Run(kind, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				root := cleanupFixture(t, `{"name":"worker","control":{"start":"launch","stop":"shutdown","purge":"purge"}}`)
+				cleanupTools(t, "docker")
+				var calls []string
+				var stopped time.Time
+				scans := 0
+				swap(t, &vmControlProcesses, func() ([]virtualMachine, []string) {
+					if stopped.IsZero() {
+						return []virtualMachine{{Name: "worker", Source: "qemu", State: "running", PID: 42, start: 100}}, nil
+					}
+					scans++
+					if kind == "timeout" && scans == 3 {
+						time.Sleep(5 * time.Second)
+					}
+					if (kind == "replace" || kind == "purge") && scans > 2 {
+						return []virtualMachine{{Name: "worker", Source: "qemu", State: "running", PID: 99, start: 200}}, nil
+					}
+					return nil, nil
+				})
+				swap(t, &vmProbe, func(ctx context.Context, args ...string) (string, error) {
+					if kind == "lost-discovery" && !stopped.IsZero() && time.Since(stopped) >= 2*time.Second {
+						return "", errors.New("PRIVATE")
+					}
+					return "", nil
+				})
+				swap(t, &vmControlRun, func(ctx context.Context, args []string, opts runOpts) error {
+					calls = append(calls, args[len(args)-1])
+					if len(calls) == 1 {
+						stopped = time.Now()
+					} else if time.Since(stopped) < 2*time.Second || scans < 9 {
+						t.Error("purge before sustained absence")
+					}
+					return nil
+				})
+				args := []string{"--vm", "worker", "--yes"}
+				if kind != "replace" {
+					args = append(args, "--purge")
+				}
+				out, err := cleanupCall(t, args...)
+				entries := cleanupEntries(t, root)
+				if kind == "stable" {
+					if err != nil || len(entries) != 0 || strings.Join(calls, ",") != "shutdown,purge" {
+						t.Fatal(out, err, entries, calls)
+					}
+				} else if err == nil || len(entries) != 1 || strings.Join(calls, ",") != "shutdown" {
+					t.Fatal("failed verification must retain registration and skip purge", out, err, entries, calls)
+				}
+			})
+		})
+	}
+}
+
+func TestVMCleanupChangedSecondTarget(t *testing.T) {
+	root := cleanupFixture(t, `{"name":"a"},{"name":"b","control":{"start":"launch","stop":"shutdown"}},{"name":"c"}`)
+	swap(t, &vmControlRun, func(context.Context, []string, runOpts) error {
+		t.Fatal("adapter invoked on replacement")
+		return nil
+	})
+	swap(t, &vmControlProcesses, func() ([]virtualMachine, []string) {
+		if len(cleanupEntries(t, root)) == 2 {
+			return []virtualMachine{{Name: "b", Source: "qemu", State: "running", PID: 99, start: 200}}, nil
+		}
+		return nil, nil
+	})
+	_, err := cleanupCall(t, "--project", "test", "--yes")
+	entries := cleanupEntries(t, root)
+	if err == nil || !strings.Contains(err.Error(), "at b after 1 completed") || len(entries) != 2 || entries[0].Name != "b" || entries[1].Name != "c" {
+		t.Fatal(err, entries)
+	}
+}
+
+func TestVMCleanupDisappearingSource(t *testing.T) {
+	for _, tool := range []string{"docker", "virsh"} {
+		t.Run(tool, func(t *testing.T) {
+			root := cleanupFixture(t, `{"name":"worker"}`)
+			bin := cleanupTools(t, tool)
+			targets, err := vmCleanupCatalog(context.Background())
+			if err != nil || len(targets) != 1 {
+				t.Fatal(err, targets)
+			}
+			if err := os.Remove(filepath.Join(bin, tool)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := freshCleanupTarget(targets[0], false); err == nil || len(cleanupEntries(t, root)) != 1 {
+				t.Fatal("lost discovery source accepted", err)
+			}
+		})
+	}
+}
+
+func TestVMCleanupLastProcessCheckBeforeStop(t *testing.T) {
+	root := cleanupFixture(t, `{"name":"worker","control":{"start":"launch","stop":"shutdown"}}`)
+	scans := 0
+	swap(t, &vmControlProcesses, func() ([]virtualMachine, []string) {
+		scans++
+		start := uint64(100)
+		if scans > 2 {
+			start = 200
+		}
+		return []virtualMachine{{Name: "worker", Source: "qemu", State: "running", PID: 42, start: start}}, nil
+	})
+	swap(t, &vmControlRun, func(context.Context, []string, runOpts) error {
+		t.Fatal("stop invoked on replacement")
+		return nil
+	})
+	if _, err := cleanupCall(t, "--vm", "worker", "--yes"); err == nil || len(cleanupEntries(t, root)) != 1 {
+		t.Fatal("replacement accepted", err)
 	}
 }

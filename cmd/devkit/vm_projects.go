@@ -47,6 +47,63 @@ func validateVMSelectors(selectors []vmSelector) error {
 	return nil
 }
 
+// filepath.Glob silently drops directory read errors. Walk each wildcard
+// level so an unreadable team cannot hide a competing registration. An
+// optional literal prefix that has never been created is an empty match.
+func vmHarnessRoots(ctx context.Context, pattern string) ([]string, error) {
+	if !filepath.IsAbs(pattern) {
+		return nil, filepath.ErrBadPattern
+	}
+	dirs := []string{"/"}
+	for _, part := range strings.Split(pattern, "/") {
+		if part == "" {
+			continue
+		}
+		if _, err := filepath.Match(part, ""); err != nil {
+			return nil, err
+		}
+		var next []string
+		for _, dir := range dirs {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if !strings.ContainsAny(part, `*?[\`) {
+				path := filepath.Join(dir, part)
+				if _, err := os.Lstat(path); os.IsNotExist(err) {
+					continue
+				} else if err != nil {
+					return nil, err
+				}
+				next = append(next, path)
+				continue
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				return nil, err
+			}
+			for _, entry := range entries {
+				if match, _ := filepath.Match(part, entry.Name()); !match {
+					continue
+				}
+				path := filepath.Join(dir, entry.Name())
+				if entry.Type()&os.ModeSymlink != 0 {
+					info, err := os.Stat(path)
+					if err != nil {
+						return nil, err
+					}
+					if info.IsDir() {
+						next = append(next, path)
+					}
+				} else if entry.IsDir() {
+					next = append(next, path)
+				}
+			}
+		}
+		dirs = next
+	}
+	return dirs, nil
+}
+
 // Reuse Docker's devkit.worktree labels and the harness worktree glob, without
 // running Git scans or requiring Docker for VM-only projects. Never read environments.
 func vmDeclaredProjectRoots(ctx context.Context, cfg hostConfig, rows []virtualMachine) ([]string, []string) {
@@ -59,6 +116,8 @@ func vmDeclaredProjectRoots(ctx context.Context, cfg hostConfig, rows []virtualM
 	}
 	if cwd, err := os.Getwd(); err == nil {
 		roots = append(roots, cwd)
+	} else {
+		warnings = append(warnings, "Cannot discover VM recipes from the current directory.")
 	}
 	for _, vm := range rows {
 		if vm.cwd != "" {
@@ -66,29 +125,78 @@ func vmDeclaredProjectRoots(ctx context.Context, cfg hostConfig, rows []virtualM
 		}
 	}
 	if cfg.Harness != nil && cfg.Harness.Worktrees != "" {
-		trees, _ := filepath.Glob(expandHome(cfg.Harness.Worktrees))
-		roots = append(roots, trees...)
+		trees, err := vmHarnessRoots(ctx, expandHome(cfg.Harness.Worktrees))
+		if err != nil {
+			warnings = append(warnings, "Cannot expand the harness worktrees glob; check its syntax and directory access.")
+		} else {
+			roots = append(roots, trees...)
+		}
 	}
 	return roots, warnings
 }
 
+// An absent optional tool is different from a configured or previously
+// observed integration that can no longer supply ownership evidence.
+type vmDiscoverySources struct {
+	docker, libvirt bool
+}
+
+func vmSources() vmDiscoverySources {
+	_, dockerErr := exec.LookPath("docker")
+	_, virshErr := exec.LookPath("virsh")
+	return vmDiscoverySources{docker: dockerErr == nil, libvirt: virshErr == nil}
+}
+
 func vmProjectRoots(ctx context.Context, cfg hostConfig, rows []virtualMachine) ([]string, []string) {
+	return vmSources().projectRoots(ctx, cfg, rows)
+}
+
+func (sources vmDiscoverySources) projectRoots(ctx context.Context, cfg hostConfig, rows []virtualMachine) ([]string, []string) {
 	roots, warnings := vmDeclaredProjectRoots(ctx, cfg, rows)
-	if _, err := exec.LookPath("docker"); err == nil {
+	if !sources.docker && (os.Getenv("DOCKER_HOST") != "" || os.Getenv("DOCKER_CONTEXT") != "") {
+		warnings = append(warnings, "Docker is configured but its CLI is unavailable.")
+	}
+	if !sources.libvirt && os.Getenv("LIBVIRT_DEFAULT_URI") != "" {
+		warnings = append(warnings, "Cannot verify configured libvirt ownership without virsh.")
+	}
+	if sources.docker {
 		probeCtx, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()
 		out, err := vmProbe(probeCtx, "docker", "ps", "-a", "--filter", "label="+managedLabel+"=true", "--format", `{{.Label "devkit.worktree"}}`)
-		if err != nil {
-			warnings = append(warnings, "Docker project discovery unavailable; VM mappings from other sources still apply. Set vm_projects for VM-only projects.")
+		if err != nil || probeCtx.Err() != nil {
+			warnings = append(warnings, "Docker project discovery unavailable; check access to Docker.")
 		} else {
 			for _, line := range strings.Split(out, "\n") {
-				if path := strings.TrimSpace(line); filepath.IsAbs(path) {
-					roots = append(roots, path)
+				if filepath.IsAbs(line) {
+					roots = append(roots, line)
+				} else if line != "" {
+					warnings = append(warnings, "Docker project discovery returned an invalid worktree label.")
+					break
 				}
 			}
 		}
 	}
 	return roots, warnings
+}
+
+// A dangling or inaccessible recipe must not be mistaken for a missing one,
+// including when configFile would otherwise fall back to the legacy name.
+func vmRecipePath(dir string) (string, error) {
+	for _, name := range []string{"devkit.json", "devbox.json"} {
+		path := filepath.Join(dir, name)
+		info, err := os.Lstat(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err == nil && info.Mode()&os.ModeSymlink != 0 {
+			info, err = os.Stat(path)
+		}
+		if err != nil || !info.Mode().IsRegular() {
+			return "", fail("A VM project recipe is unreadable or not a regular file.")
+		}
+		return path, nil
+	}
+	return "", nil
 }
 
 // The closest recipe wins for a nested launch directory. A recipe discovers
@@ -99,16 +207,18 @@ func readVMProjects(roots []string) ([]projectConfig, []string) {
 	seen := map[string]bool{}
 	for _, root := range roots {
 		root = expandHome(root)
-		if !filepath.IsAbs(root) {
-			continue
-		}
 		resolved, err := filepath.EvalSymlinks(root)
-		if err != nil {
+		if err != nil || !filepath.IsAbs(resolved) {
+			warnings = append(warnings, "VM project discovery could not resolve a recipe root.")
 			continue
 		}
 		for dir := resolved; ; dir = filepath.Dir(dir) {
-			path := configFile(dir)
-			if _, err := os.Stat(path); err == nil {
+			path, err := vmRecipePath(dir)
+			if err != nil {
+				warnings = append(warnings, err.Error())
+				break
+			}
+			if path != "" {
 				if seen[path] {
 					break
 				}
@@ -126,6 +236,16 @@ func readVMProjects(roots []string) ([]projectConfig, []string) {
 			}
 			if parent := filepath.Dir(dir); parent == dir {
 				break
+			}
+		}
+	}
+	for _, project := range projects {
+		for _, selector := range project.VMs {
+			if selector.Control != nil && selector.Control.LibvirtURI != "" {
+				if _, err := exec.LookPath("virsh"); err != nil {
+					warnings = append(warnings, "Cannot verify configured libvirt ownership without virsh.")
+				}
+				return projects, warnings
 			}
 		}
 	}
