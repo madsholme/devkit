@@ -343,3 +343,37 @@ func TestVMUnreadableProcessStatBlocksControl(t *testing.T) {
 		t.Fatal("unreadable VM was presumed stopped")
 	}
 }
+
+func TestVMControlIncompleteLibvirtInventory(t *testing.T) {
+	for _, kind := range []string{"failed", "malformed", "mismatched"} {
+		t.Run(kind, func(t *testing.T) {
+			controlFixture(t)
+			bin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bin, "virsh"), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin)
+			swap(t, &vmProbe, func(ctx context.Context, args ...string) (string, error) {
+				if args[0] != "virsh" || args[3] == "qemu:///system" {
+					return "", nil
+				}
+				switch kind {
+				case "failed":
+					return "", errors.New("PRIVATE")
+				case "malformed":
+					return "PRIVATE", nil
+				default:
+					if args[4] == "list" {
+						return "11111111-1111-1111-1111-111111111111", nil
+					}
+					return "<domain><name>other</name><uuid>22222222-2222-2222-2222-222222222222</uuid></domain>", nil
+				}
+			})
+			snapshot := newVMInventory().snapshot(context.Background())
+			if len(snapshot.VMs) != 1 || snapshot.VMs[0].Name != "worker" || len(snapshot.VMs[0].Actions) != 0 ||
+				len(snapshot.Warnings) == 0 || strings.Contains(strings.Join(snapshot.Warnings, " "), "PRIVATE") {
+				t.Errorf("expected read-only inventory and a safe warning for %s", kind)
+			}
+		})
+	}
+}

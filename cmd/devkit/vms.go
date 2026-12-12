@@ -734,6 +734,7 @@ func libvirtVMs(ctx context.Context) ([]virtualMachine, []string) {
 				break
 			}
 			if !vmUUID.MatchString(id) {
+				warnings = append(warnings, "Libvirt returned an invalid domain identifier.")
 				continue
 			}
 			raw, err := vmProbe(ctx, "virsh", "--readonly", "--connect", uri, "dumpxml", id)
@@ -742,7 +743,7 @@ func libvirtVMs(ctx context.Context) ([]virtualMachine, []string) {
 				continue
 			}
 			vm, err := parseDomain(raw, uri)
-			if err != nil {
+			if err != nil || !strings.EqualFold(vm.UUID, id) || vm.Name == "" {
 				warnings = append(warnings, "A libvirt domain returned unsupported metadata.")
 				continue
 			}
@@ -985,11 +986,10 @@ func (v *vmInventory) snapshot(ctx context.Context) vmSnapshot {
 	warnings = append(warnings, problems...)
 	assignVMProjects(rows, projects)
 	targets := managedVMs(ctx, rows, projects, processWarnings)
-	_, directoryWarnings := projectDirectories(cfg)
-	if len(problems) > 0 || configErr != nil || len(directoryWarnings) > 0 {
+	if len(warnings) > 0 {
 		for i := range targets {
 			targets[i].vm.Actions = nil
-			targets[i].vm.ControlNote = "VM recipe discovery is incomplete; fix configuration before controlling VMs."
+			targets[i].vm.ControlNote = "VM discovery is incomplete; resolve inventory warnings before controlling VMs."
 		}
 	}
 	rows = appendManagedVMs(rows, targets)
