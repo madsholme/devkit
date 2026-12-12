@@ -4,20 +4,21 @@ import { Button } from '@madsholme/ui/button'
 import { Input } from '@madsholme/ui/input'
 import { state } from '../dashboard'
 import { safeURL } from '../format'
-import { secretRequest, transientSecret, validRetention, type BackupConfig, type CleanupConfig, type SecretReply, type SecretRequest } from '../secrets'
+import { confirmationPreview, secretRequest, transientSecret, validRetention, type BackupConfig, type CleanupConfig, type SecretReply, type SecretRequest } from '../secrets'
 const management = ref<SecretReply['management']>({}), integrations = ref<NonNullable<SecretReply['management']>['integrations']>([])
 const cleanup = ref<CleanupConfig>({ automatic: true, branch: '7d', worktree: '7d', project: '30d' })
 const backup = ref<BackupConfig>({ recipient: '', directory: '', daily: true, retain: 30 })
 const retired = ref<NonNullable<SecretReply['resources']>>([])
 const agents = ref<Record<string,string>>({})
 const image = ref(''), service = ref('cloudflare'), key = ref('token'), password = ref('')
-const error = ref(''), message = ref(''), busy = ref(false), pending = ref<{ request: SecretRequest; reply: SecretReply }>()
+const error = ref(''), message = ref(''), busy = ref(false), pending = ref<ReturnType<typeof confirmationPreview>>()
 const { value, clear, reveal } = transientSecret()
 let generation = 0
 const valid = computed(() => [cleanup.value.branch, cleanup.value.worktree, cleanup.value.project].every(validRetention))
-function reset() { generation++; clear(); password.value = ''; pending.value = undefined; management.value = {}; integrations.value = []; retired.value = [] }
-async function load() {
+function reset() { generation++; message.value = ''; clear(); password.value = ''; pending.value = undefined; management.value = {}; integrations.value = []; retired.value = [] }
+async function load(success = '') {
   reset(); if (!state.session.signed_in) return
+  message.value = success
   const current = generation; error.value = ''; busy.value = true
   try {
     const [status, policy, entries, resources, skills] = await Promise.all([
@@ -34,14 +35,15 @@ async function load() {
   finally { if (current === generation) busy.value = false }
 }
 async function action(request: SecretRequest) {
-  const current = generation; busy.value = true; error.value = ''; clear()
+  const current = generation; busy.value = true; error.value = ''; message.value = ''; clear()
   try {
     const reply = await secretRequest(request)
     if (current !== generation) return
-    if (reply.confirmation && !request.confirm) { pending.value = { request, reply }; return }
-    message.value = reply.message || 'Saved'; await load()
+    pending.value = confirmationPreview(request, reply)
+    if (pending.value) return
+    await load(reply.message || 'Saved')
   } catch (e) { if (current === generation) error.value = e instanceof Error ? e.message : String(e) }
-  finally { busy.value = false }
+  finally { if (current === generation) busy.value = false }
 }
 async function revealIntegration(service: string,key: string) {
   error.value=''
@@ -52,12 +54,12 @@ async function saveIntegration() {
   const value = password.value; password.value = ''
   await action({ operation: 'integration-set', service: service.value, key: key.value, value })
 }
-watch(() => state.session.signed_in, load, { immediate: true })
+watch(() => state.session.signed_in, () => load(), { immediate: true })
 onActivated(load); onDeactivated(reset); onBeforeUnmount(reset)
 </script>
 <template>
   <section class="secrets-settings">
-    <header><h1>Secrets settings</h1><Button variant="outline" :disabled="busy" @click="load">Refresh</Button></header>
+    <header><h1>Secrets settings</h1><Button variant="outline" :disabled="busy" @click="load()">Refresh</Button></header>
     <p v-if="!state.session.signed_in">Sign in to manage secrets.</p>
     <template v-else>
       <p v-if="error" role="alert">{{ error }}</p><p v-if="message" role="status">{{ message }}</p>
@@ -96,7 +98,18 @@ onActivated(load); onDeactivated(reset); onBeforeUnmount(reset)
         <form @submit.prevent="saveIntegration"><label>Service <select v-model="service"><option>cloudflare</option><option>github</option><option>tailscale</option></select></label><label>Key <Input v-model="key" /></label><label>Token <Input v-model="password" type="password" autocomplete="new-password" /></label><Button :disabled="busy || !password || !key">Save credential</Button></form>
         <p>Tailscale API credentials are optional; normal connectivity uses your existing Tailscale login. Git HTTPS binding is configured per repository through the CLI. SSH keys and agent stay unchanged.</p>
       </section>
-      <div v-if="pending" class="workspace-surface" role="dialog" aria-label="Review secrets settings"><h2>Review change</h2><p>{{ pending.reply.message }}</p><pre v-if="pending.reply.cleanup">{{ JSON.stringify(pending.reply.cleanup, null, 2) }}</pre><ul><li v-for="item in pending.reply.resources || []" :key="item.id">{{ item.name }} · {{ item.deadline || 'No expiry' }}</li><li v-for="record in pending.reply.records || []" :key="`${record.resource}/${record.name}`">{{ record.name }} · {{ record.scope }}</li></ul><Button :disabled="busy" @click="action({ ...pending.request, confirm: pending.reply.confirmation })">Confirm change</Button> <Button variant="outline" @click="pending = undefined">Cancel</Button></div>
+      <div v-if="pending" class="workspace-surface" role="dialog" aria-label="Review secrets settings">
+        <h2>Review change</h2>
+        <p v-if="pending.renewed" role="alert">Your change was not applied. Review the updated preview before confirming again.</p>
+        <p>{{ pending.message }}</p>
+        <pre v-if="pending.cleanup">{{ JSON.stringify(pending.cleanup, null, 2) }}</pre>
+        <ul>
+          <li v-for="item in pending.resources || []" :key="item.id">{{ item.kind }} · {{ item.name }} · {{ item.deadline || 'No expiry' }}</li>
+          <li v-for="record in pending.records || []" :key="`${record.resource}/${record.name}`">{{ record.name }} · {{ record.scope }}<span v-if="record.deadline"> · {{ record.deadline }}</span></li>
+        </ul>
+        <Button :disabled="busy" @click="action(pending.request)">Confirm change</Button>
+        <Button variant="outline" :disabled="busy" @click="pending = undefined">Cancel</Button>
+      </div>
       <div v-if="value" role="status"><output>{{ value }}</output> <Button variant="outline" @click="clear">Hide</Button><p>Hidden after 30 seconds.</p></div>
     </template>
   </section>

@@ -5,7 +5,7 @@ import { Button } from '@madsholme/ui/button'
 import { Input } from '@madsholme/ui/input'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@madsholme/ui/dialog'
 import { state } from '../dashboard'
-import { secretRequest, transientSecret, type SecretRecord, type SecretReply, type SecretRequest } from '../secrets'
+import { confirmationPreview, secretRequest, transientSecret, type SecretRecord, type SecretReply, type SecretRequest } from '../secrets'
 const props = withDefaults(defineProps<{ root: string; quickAccess?: boolean; defaultScope?: string; checkouts?: { path: string; branch?: string }[] }>(), { defaultScope: 'project' })
 const emit = defineEmits<{ context: [reply: SecretReply] }>()
 const checkoutRoot = ref(props.root)
@@ -20,7 +20,7 @@ const historyVersions = computed(() => Object.entries(history.value?.versions ||
 const effectiveCount = computed(() => records.value.filter(r => r.effective && !r.deleted).length)
 const visibleRecords = computed(() => props.quickAccess ? records.value.filter(row => row.effective && !row.deleted) : records.value)
 const checkoutOptions = computed(() => props.checkouts?.length ? props.checkouts : [{ path: props.root }])
-const pending = ref<{ request: SecretRequest; reply: SecretReply }>()
+const pending = ref<ReturnType<typeof confirmationPreview>>()
 const { value: revealed, clear, reveal } = transientSecret()
 const revealedField = ref('value')
 const revealedRow = ref(''), copiedRow = ref('')
@@ -50,9 +50,10 @@ watch(existingRecord, row => { if (row) { entryType.value = row.type === 'login'
 const ownedVersion = computed(() => records.value.find(r => r.name === key.value && !r.inherited)?.version || 0)
 const resource = computed(() => scope.value === 'project' ? context.value?.project : scope.value === 'branch' ? context.value?.branch : context.value?.worktree)
 function closeHistory() { historyGeneration++; historyName.value = ''; history.value = undefined; historyError.value = ''; historyLoading.value = false }
-function reset() { generation++; closeHistory(); clearValue(); password.value = ''; username.value = ''; pending.value = undefined; history.value = undefined; records.value = [] }
-async function load() {
+function reset() { generation++; message.value = ''; closeHistory(); clearValue(); password.value = ''; username.value = ''; pending.value = undefined; history.value = undefined; records.value = [] }
+async function load(success = '') {
   reset(); if (!state.session.signed_in) return
+  message.value = success
   const current = generation; busy.value = true; error.value = ''
   try {
     const result = await secretRequest({ operation: 'context', ...base() })
@@ -64,14 +65,15 @@ async function load() {
   finally { if (current === generation) busy.value = false }
 }
 async function action(request: SecretRequest) {
-  busy.value = true; error.value = ''; clearValue(); const current = generation
+  busy.value = true; error.value = ''; message.value = ''; clearValue(); const current = generation
   try {
     const reply = await secretRequest({ ...base(), ...request })
     if (current !== generation) return
-    if (reply.confirmation && !request.confirm) { pending.value = { request, reply }; return }
-    pending.value = undefined; message.value = reply.message || 'Saved'; await load()
+    pending.value = confirmationPreview(request, reply)
+    if (pending.value) return
+    await load(reply.message || 'Saved')
   } catch (e) { if (current === generation) error.value = String(e instanceof Error ? e.message : e) }
-  finally { busy.value = false }
+  finally { if (current === generation) busy.value = false }
 }
 async function save(generate: boolean) {
   const value = password.value, loginUsername = username.value
@@ -112,13 +114,13 @@ async function showHistory(row: SecretRecord) {
 }
 watch(() => props.root, root => { checkoutRoot.value = root })
 watch(checkoutRoot, () => { branch.value = ''; context.value = undefined; resources.value = [] })
-watch(() => [checkoutRoot.value, scope.value, branch.value, state.session.signed_in], load, { immediate: true })
+watch(() => [checkoutRoot.value, scope.value, branch.value, state.session.signed_in], () => load(), { immediate: true })
 watch(() => props.defaultScope, (v) => { scope.value = v })
 onDeactivated(reset); onBeforeUnmount(reset)
 </script>
 <template>
   <section class="secrets-panel workspace-surface" aria-label="Project secrets">
-    <header><div v-if="!quickAccess"><h2>Secrets</h2><p>Save a credential once, then find and use it here.</p></div><p v-else>{{ busy ? 'Loading secrets…' : error ? 'Secrets unavailable' : `${effectiveCount} ${effectiveCount === 1 ? 'secret' : 'secrets'} · includes inherited values` }}</p><Button variant="outline" :disabled="busy" @click="load">Refresh</Button></header>
+    <header><div v-if="!quickAccess"><h2>Secrets</h2><p>Save a credential once, then find and use it here.</p></div><p v-else>{{ busy ? 'Loading secrets…' : error ? 'Secrets unavailable' : `${effectiveCount} ${effectiveCount === 1 ? 'secret' : 'secrets'} · includes inherited values` }}</p><Button variant="outline" :disabled="busy" @click="load()">Refresh</Button></header>
     <p v-if="!state.session.signed_in">Sign in to view or manage secrets.</p>
     <template v-else>
       <template v-if="!quickAccess">
@@ -190,7 +192,17 @@ onDeactivated(reset); onBeforeUnmount(reset)
         </DialogContent>
       </Dialog>
       <footer v-if="!quickAccess" class="scope-footer"><Button variant="ghost" :disabled="busy || !resource" @click="action({ operation: 'cleanup-retire', resource })">Preview retiring this secret scope</Button></footer>
-      <div v-if="pending" class="confirmation" role="dialog" aria-label="Confirm secret change"><h3>Review secret change</h3><p>{{ pending.reply.message }}</p><ul><li v-for="row in pending.reply.records || []" :key="`${row.resource}/${row.name}`">{{ row.name }} — {{ row.scope }}</li><li v-for="item in pending.reply.resources || []" :key="item.id">{{ item.name }} — {{ item.deadline ? `retained until ${new Date(item.deadline).toLocaleString()}` : 'no expiry shown' }}</li></ul><Button :disabled="busy" @click="action({ ...pending.request, confirm: pending.reply.confirmation })">Confirm</Button> <Button variant="outline" @click="pending = undefined">Cancel</Button></div>
+      <div v-if="pending" class="confirmation" role="dialog" aria-label="Confirm secret change">
+        <h3>Review secret change</h3>
+        <p v-if="pending.renewed" role="alert">Your change was not applied. Review the updated preview before confirming again.</p>
+        <p>{{ pending.message }}</p>
+        <ul>
+          <li v-for="row in pending.records || []" :key="`${row.resource}/${row.name}`">{{ row.name }} — {{ row.scope }}<span v-if="row.deadline"> · retained until {{ new Date(row.deadline).toLocaleString() }}</span></li>
+          <li v-for="item in pending.resources || []" :key="item.id">{{ item.kind }} · {{ item.name }} — {{ item.deadline ? `retained until ${new Date(item.deadline).toLocaleString()}` : 'no expiry shown' }}</li>
+        </ul>
+        <Button :disabled="busy" @click="action(pending.request)">Confirm</Button>
+        <Button variant="outline" :disabled="busy" @click="pending = undefined">Cancel</Button>
+      </div>
     </template>
   </section>
 </template>

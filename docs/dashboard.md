@@ -399,6 +399,11 @@ integration credentials, agent skill repair and cleanup durations/`never`/automa
 All operations have [CLI equivalents](secrets.md). A sealed vault also prevents
 authenticated dashboard access; use terminal unseal/recovery independently.
 
+If the server returns a new confirmation token, your change has not been applied.
+The dashboard replaces the preview with the latest settings or affected scopes
+and deadlines. Review the changes and confirm again, or cancel. The dashboard
+never retries automatically. Signing out or changing scope clears the review.
+
 ## One-shot CLI resources
 
 `devkit resources --json` samples this host without starting the dashboard or its

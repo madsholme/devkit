@@ -16,6 +16,19 @@ export interface SecretReply {
   management?: { agents?: Record<string, string>; status?: { state: string; version?: string }; config?: { provider: string; image: string; backup: BackupConfig }; url?: string; maintenance?: string; integrations?: { service: string; key: string; source: string }[] }
 }
 export type SecretRequest = { operation: string; [key: string]: unknown }
+export function needsConfirmation(request: SecretRequest, reply: SecretReply): boolean {
+  return Boolean(reply.confirmation && reply.confirmation !== request.confirm)
+}
+export function confirmationPreview(request: SecretRequest, reply: SecretReply) {
+  if (!needsConfirmation(request, reply)) return
+  // Only keep the fields used by confirmable operations. Never retain credential payloads.
+  const { operation, resource, key, cleanup, image } = request
+  return {
+    request: { operation, resource, key, cleanup, image, confirm: reply.confirmation },
+    renewed: Boolean(request.confirm),
+    message: reply.message, records: reply.records, resources: reply.resources, cleanup: reply.cleanup,
+  }
+}
 export async function secretRequest(request: SecretRequest) {
   try { return await post<SecretReply>('secrets', request) }
   catch (error) {

@@ -406,6 +406,26 @@ const demoDocuments = {
   'docs/specs/design.md':
     '# Design specification\n\n## Reading experience\n\nUse a comfortable line length, clear headings and a checkout selector.\n\n> Changes stay in the selected worktree.\n',
 }
+// A per-browser generation lets tests simulate another client changing the registry.
+function secretFixture(q, generation) {
+  const reply = { context: { project: 'project1', root: q.root }, records: [] }
+  const cleanup = { automatic: false, branch: '7d', worktree: '7d', project: '30d' }
+  if (q.operation === 'cleanup-config' && !q.cleanup) return { ...reply, cleanup }
+  if (q.operation !== 'cleanup-retire' && q.operation !== 'cleanup-config') return reply
+  const confirmation = q.operation + ':' + generation
+  if (q.confirm === confirmation) return { ...reply, confirmation }
+  const deadline = generation === '1' ? '2030-02-01T00:00:00Z' : '2031-02-01T00:00:00Z'
+  if (q.operation === 'cleanup-config') {
+    return { ...reply, confirmation, cleanup: { ...q.cleanup, resume_after: deadline } }
+  }
+  const resources = [{ id: 'project1', kind: 'project', name: 'atlas', state: 'active', deadline }]
+  if (generation === '2') {
+    resources.push({ id: 'branch1', kind: 'branch', name: 'release', state: 'active', deadline })
+    reply.records.push({ name: 'DEPLOY_KEY', scope: 'branch', resource: 'branch1', deadline })
+  }
+  return { ...reply, confirmation, resources }
+}
+
 createServer(async (req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1')
   const endpoint = url.pathname.slice(5)
@@ -450,10 +470,16 @@ createServer(async (req, res) => {
       res.setHeader('Set-Cookie', 'fixture=; Max-Age=0; Path=/')
       return json({ signed_in: false })
     }
-    if (['action', 'pair', 'container', 'logs', 'job'].includes(endpoint)) {
+    if (['action', 'pair', 'container', 'logs', 'job', 'secrets'].includes(endpoint)) {
       if (!req.headers.cookie?.includes('fixture=signed')) {
         res.writeHead(401)
         return res.end('Sign in first.')
+      }
+      const generation = req.headers.cookie.match(/(?:^|; )secretGeneration=(\d+)/)?.[1]
+      if (endpoint === 'secrets' && generation) {
+        let body = ''
+        for await (const chunk of req) body += chunk
+        return json(secretFixture(JSON.parse(body), generation))
       }
       if (endpoint === 'action') return json({ id: 'fixture-job', title: 'Synthetic action' })
     }

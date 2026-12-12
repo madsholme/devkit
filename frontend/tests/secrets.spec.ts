@@ -169,3 +169,70 @@ test('history opens as a metadata modal and ignores results after dismissal or s
   await dialog.getByRole('button', { name: 'Close', exact: true }).last().click()
   await expect(dialog).toHaveCount(0)
 })
+
+for (const operation of ['cleanup-retire', 'cleanup-config']) {
+  test(`${operation} requires a new review after the registry changes`, async ({ page, context, baseURL }) => {
+    const url = baseURL!
+    const generation = (value: string) => context.addCookies([{ name: 'secretGeneration', value, url }])
+    await context.addCookies([{ name: 'fixture', value: 'signed', url }])
+    await generation('1')
+    const project = operation === 'cleanup-retire'
+    const submissions: Record<string, unknown>[] = []
+    page.on('request', request => {
+      if (!request.url().endsWith('/api/secrets')) return
+      const q = request.postDataJSON()
+      if (q.operation === operation && (project || q.cleanup)) submissions.push(q)
+    })
+    await page.goto(project ? '/#/projects/' + encodeURIComponent('/home/demo/Work/atlas') + '/secrets' : '/#/settings/secrets')
+    if (project) {
+      await page.getByRole('button', { name: 'Register this checkout' }).click()
+    } else {
+      await page.getByRole('button', { name: 'Install or repair skills' }).click()
+    }
+    const saved = page.getByText('Saved', { exact: true })
+    await expect(saved).toBeVisible()
+    if (!project) await page.getByLabel('Enable automatic cleanup').check()
+    await page.getByRole('button', { name: project ? 'Preview retiring this secret scope' : 'Preview cleanup settings' }).click()
+    const dialog = page.getByRole('dialog', { name: project ? 'Confirm secret change' : 'Review secrets settings' })
+    const confirm = dialog.getByRole('button', { name: /^Confirm/ })
+    await expect(dialog).toContainText('2030')
+    await expect(saved).toHaveCount(0)
+    await generation('2')
+    await confirm.click()
+    await expect(dialog).toContainText('2031')
+    await expect(dialog.getByRole('alert')).toBeVisible()
+    await expect(dialog).not.toContainText('2030')
+    await expect(saved).toHaveCount(0)
+    if (project) {
+      await expect(dialog).toContainText('release')
+      await expect(dialog.getByRole('listitem').filter({ hasText: 'DEPLOY_KEY' })).toContainText('2031')
+    }
+    expect(submissions).toHaveLength(2)
+    expect(submissions[0]).toMatchObject(project
+      ? { scope: 'project', root: '/home/demo/Work/atlas', resource: 'project1' }
+      : { cleanup: { automatic: true } })
+    expect(submissions[1]).toEqual({ ...submissions[0], confirm: operation + ':1' })
+    await confirm.click()
+    await expect(dialog).toHaveCount(0)
+    await expect(saved).toBeVisible()
+    expect(submissions).toHaveLength(3)
+    expect(submissions[2]).toEqual({ ...submissions[0], confirm: operation + ':2' })
+  })
+}
+
+test('a project review can be dismissed and does not follow a scope change', async ({ page, context, baseURL }) => {
+  await context.addCookies([
+    { name: 'fixture', value: 'signed', url: baseURL! },
+    { name: 'secretGeneration', value: '1', url: baseURL! },
+  ])
+  await page.goto('/#/projects/' + encodeURIComponent('/home/demo/Work/atlas') + '/secrets')
+  const preview = page.getByRole('button', { name: 'Preview retiring this secret scope' })
+  const dialog = page.getByRole('dialog', { name: 'Confirm secret change' })
+  await preview.click()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toHaveCount(0)
+  await preview.click()
+  await expect(dialog).toBeVisible()
+  await page.getByLabel('Scope', { exact: true }).selectOption('branch')
+  await expect(dialog).toHaveCount(0)
+})
