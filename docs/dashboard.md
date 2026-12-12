@@ -413,6 +413,9 @@ If the server returns a new confirmation token, your change has not been applied
 The dashboard replaces the preview with the latest settings or affected scopes
 and deadlines. Review the changes and confirm again, or cancel. The dashboard
 never retries automatically. Signing out or changing scope clears the review.
+If the owner changes during a key deletion or restore, the dashboard discards
+the review and reloads the list. Check the scope and select the key again.
+Retirement stays disabled until the context and key list agree on the owner.
 
 ## One-shot CLI resources
 

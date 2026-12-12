@@ -236,3 +236,83 @@ test('a project review can be dismissed and does not follow a scope change', asy
   await page.getByLabel('Scope', { exact: true }).selectOption('branch')
   await expect(dialog).toHaveCount(0)
 })
+
+for (const operation of ['delete', 'restore']) {
+  test(`${operation} cannot follow a same-named key to a different branch`, async ({ page, context, baseURL }) => {
+    await context.addCookies([{ name: 'fixture', value: 'signed', url: baseURL! }])
+    const resources = [
+      { id: 'b1', kind: 'branch', name: 'main', state: 'active' },
+      { id: 'b2', kind: 'branch', name: 'release', state: 'active' },
+    ]
+    let current = 'b1'
+    const submitted: (string | undefined)[] = []
+    await page.route('**/api/secrets', async route => {
+      const q = route.request().postDataJSON()
+      const branch = q.branch || current
+      const token = q.operation === operation ? operation + ':' + branch : undefined
+      if (token) submitted.push(q.confirm)
+      const row = { resource: branch, scope: 'branch', inherited: false, deleted: operation === 'restore', version: 1, updated: '2026-11-09T00:00:00Z' }
+      await route.fulfill({ json: {
+        context: { project: 'p', branch, root: q.root }, resources, confirmation: token,
+        records: q.scope === 'branch' ? [{ ...row, name: 'TOKEN' }, { ...row, name: 'OTHER' }] : [],
+      } })
+    })
+    await page.goto('/#/projects/' + encodeURIComponent('/home/demo/Work/atlas') + '/secrets')
+    const panel = page.getByRole('region', { name: 'Project secrets' })
+    await panel.getByLabel('Scope', { exact: true }).selectOption('branch')
+    const label = operation === 'delete' ? 'Delete' : 'Restore'
+    const action = panel.getByRole('row').filter({ hasText: 'TOKEN' }).getByRole('button', { name: label })
+    const dialog = panel.getByRole('dialog', { name: 'Confirm secret change' })
+    await expect(action).toBeEnabled()
+    if (operation === 'restore') current = 'b2'
+    await action.click()
+    if (operation === 'delete') {
+      await expect(dialog).toBeVisible()
+      current = 'b2'
+      await dialog.getByRole('button', { name: 'Confirm' }).click()
+    }
+    await expect(panel.getByRole('alert')).toContainText(/select.*again/i)
+    await expect(dialog).toHaveCount(0)
+    await expect(panel.getByLabel('Selected secret context')).toContainText('release')
+    expect(submitted).toEqual(operation === 'delete' ? [undefined, 'delete:b1'] : [undefined])
+
+    await panel.getByLabel('Branch', { exact: true }).selectOption('b1')
+    await action.click()
+    await expect(dialog.getByRole('heading')).toContainText(label + ' TOKEN')
+    await expect(dialog).toContainText('main')
+    await expect(dialog).not.toContainText('OTHER')
+    await dialog.getByRole('button', { name: 'Confirm' }).click()
+    await expect(panel.getByText('Saved', { exact: true })).toBeVisible()
+    expect(submitted.at(-1)).toBe(operation + ':b1')
+  })
+}
+
+test('failed owner checks leave branch selection available and retirement disabled', async ({ page, context, baseURL }) => {
+  await context.addCookies([{ name: 'fixture', value: 'signed', url: baseURL! }])
+  await page.route('**/api/secrets', async route => {
+    const q = route.request().postDataJSON()
+    const resources = ['main', 'broken', 'unlisted', 'moved'].map(name => ({ id: name, name, kind: 'branch', state: 'active' }))
+    const branch = q.branch || 'main'
+    if ((branch === 'broken' && q.operation === 'context') || (branch === 'unlisted' && q.operation === 'list')) {
+      return route.fulfill({ status: 400, json: { error: 'Branch unavailable' } })
+    }
+    await route.fulfill({ json: {
+      context: { project: 'p', root: q.root, branch: branch === 'moved' && q.operation === 'list' ? 'main' : branch },
+      resources, records: [{ name: 'WRONG_OWNER', resource: 'other', scope: 'branch', inherited: false }],
+    } })
+  })
+  await page.goto('/#/projects/' + encodeURIComponent('/home/demo/Work/atlas') + '/secrets')
+  const panel = page.getByRole('region', { name: 'Project secrets' })
+  await panel.getByLabel('Scope', { exact: true }).selectOption('branch')
+  const branch = panel.getByLabel('Branch', { exact: true })
+  const retire = panel.getByRole('button', { name: 'Preview retiring this secret scope' })
+  await expect(retire).toBeEnabled()
+  for (const value of ['broken', 'unlisted', 'moved']) {
+    await branch.selectOption(value)
+    await expect(panel.getByRole('alert')).toBeVisible()
+    await expect(retire).toBeDisabled()
+    await branch.selectOption('main')
+    await expect(retire).toBeEnabled()
+  }
+  await expect(panel.getByRole('button', { name: 'Delete' })).toBeDisabled()
+})

@@ -48,31 +48,65 @@ const branches = computed(() => resources.value.filter(r => r.kind === 'branch' 
 const existingRecord = computed(() => records.value.find(r => r.name === key.value && !r.deleted))
 watch(existingRecord, row => { if (row) { entryType.value = row.type === 'login' ? 'login' : 'value'; usernameEnv.value = row.username_env || ''; passwordEnv.value = row.password_env || ''; mapEnvironment.value = Boolean(row.username_env) } })
 const ownedVersion = computed(() => records.value.find(r => r.name === key.value && !r.inherited)?.version || 0)
-const resource = computed(() => scope.value === 'project' ? context.value?.project : scope.value === 'branch' ? context.value?.branch : context.value?.worktree)
+function owner(ctx?: SecretReply['context']) {
+  return scope.value === 'project' ? ctx?.project : scope.value === 'branch' ? ctx?.branch : ctx?.worktree
+}
+function sameOwner(loaded: SecretReply['context'] | undefined, reply: SecretReply['context']) {
+  return Boolean(loaded?.project && loaded.project === reply?.project && loaded.root === reply.root &&
+    owner(loaded) && owner(loaded) === owner(reply))
+}
+const resource = computed(() => owner(context.value))
+const ownerLabel = computed(() => scope.value === 'worktree' ? checkoutRoot.value :
+  resources.value.find(r => r.id === resource.value)?.name || resource.value)
+const owned = (row: SecretRecord) => !row.inherited && row.scope === scope.value && !!resource.value && row.resource === resource.value
+const ownerChanged = 'The secret owner changed. Check the scope and select the key again.'
 function closeHistory() { historyGeneration++; historyName.value = ''; history.value = undefined; historyError.value = ''; historyLoading.value = false }
-function reset() { generation++; message.value = ''; closeHistory(); clearValue(); password.value = ''; username.value = ''; pending.value = undefined; history.value = undefined; records.value = [] }
-async function load(success = '') {
-  reset(); if (!state.session.signed_in) return
+function reset() { generation++; context.value = undefined; message.value = ''; closeHistory(); clearValue(); password.value = ''; username.value = ''; pending.value = undefined; history.value = undefined; records.value = [] }
+async function load(success = '', warning = '') {
+  reset()
+  if (!state.session.signed_in) { resources.value = []; branch.value = ''; busy.value = false; return }
   message.value = success
-  const current = generation; busy.value = true; error.value = ''
+  const current = generation; busy.value = true; error.value = warning
   try {
     const result = await secretRequest({ operation: 'context', ...base() })
     if (current !== generation) return
-    context.value = result.context; resources.value = result.resources || []; emit('context', result)
+    // Keep branch choices available for recovery. Only a consistent load supplies an action target.
+    resources.value = result.resources || []; emit('context', result)
     const list = await secretRequest({ operation: 'list', ...base() })
-    if (current === generation) records.value = list.records || []
-  } catch (e) { if (current === generation) error.value = String(e instanceof Error ? e.message : e) }
+    if (current !== generation) return
+    if (!sameOwner(result.context, list.context) ||
+        (scope.value === 'branch' && branch.value && branch.value !== result.context.branch)) {
+      error.value = 'The secret context changed while loading. Refresh or select another scope.'
+      return
+    }
+    context.value = result.context; records.value = list.records || []
+  } catch (e) { if (current === generation) error.value = [warning, e instanceof Error ? e.message : String(e)].filter(Boolean).join(' ') }
   finally { if (current === generation) busy.value = false }
 }
 async function action(request: SecretRequest) {
+  const keyChange = request.operation === 'delete' || request.operation === 'restore'
+  if (keyChange && (!resource.value || request.resource !== resource.value)) return load('', ownerChanged)
   busy.value = true; error.value = ''; message.value = ''; clearValue(); const current = generation
   try {
     const reply = await secretRequest({ ...base(), ...request })
     if (current !== generation) return
-    pending.value = confirmationPreview(request, reply)
+    // The current branch may have switched in Git since the user selected this row.
+    if (keyChange && !sameOwner(context.value, reply.context)) return load('', ownerChanged)
+    const preview = confirmationPreview(request, reply)
+    if (preview && keyChange) {
+      const row = preview.records?.find(r => owned(r) && r.name === request.key)
+      if (!row || row.deleted !== (request.operation === 'restore')) return load('', ownerChanged)
+      preview.records = [row]
+    }
+    pending.value = preview
     if (pending.value) return
     await load(reply.message || 'Saved')
-  } catch (e) { if (current === generation) error.value = String(e instanceof Error ? e.message : e) }
+  } catch (e) {
+    if (current !== generation) return
+    const reason = e instanceof Error ? e.message : String(e)
+    if (keyChange) return load('', reason + ' Check the scope and select the key again.')
+    error.value = reason
+  }
   finally { if (current === generation) busy.value = false }
 }
 async function save(generate: boolean) {
@@ -113,7 +147,7 @@ async function showHistory(row: SecretRecord) {
   } finally { if (current === historyGeneration) historyLoading.value = false }
 }
 watch(() => props.root, root => { checkoutRoot.value = root })
-watch(checkoutRoot, () => { branch.value = ''; context.value = undefined; resources.value = [] })
+watch(checkoutRoot, () => { branch.value = ''; resources.value = [] })
 watch(() => [checkoutRoot.value, scope.value, branch.value, state.session.signed_in], () => load(), { immediate: true })
 watch(() => props.defaultScope, (v) => { scope.value = v })
 onDeactivated(reset); onBeforeUnmount(reset)
@@ -127,7 +161,7 @@ onDeactivated(reset); onBeforeUnmount(reset)
       <div class="controls scope-controls">
         <label>Scope <select v-model="scope" aria-label="Scope"><option value="project">Project</option><option value="branch">Branch</option><option value="worktree">Worktree</option></select></label>
         <label v-if="scope === 'worktree'" class="checkout-select">Worktree <select v-model="checkoutRoot" aria-label="Worktree"><option v-for="checkout in checkoutOptions" :key="checkout.path" :value="checkout.path">{{ checkout.branch || 'Detached HEAD' }} · {{ checkout.path }}</option></select></label>
-        <label v-if="scope === 'branch'">Branch <select v-model="branch" aria-label="Branch"><option value="">{{ selectedCheckout?.branch || 'Current branch' }} · current checkout</option><option v-for="item in branches" :key="item.id" :value="item.id">{{ item.name }}</option></select></label>
+        <label v-if="scope === 'branch'">Branch <select v-model="branch" aria-label="Branch"><option value="">{{ branch ? 'Current branch' : branchName }} · current checkout</option><option v-for="item in branches" :key="item.id" :value="item.id">{{ item.name }}</option></select></label>
         <Button variant="outline" :disabled="busy" @click="action({ operation: 'register' })">Register this checkout</Button>
       </div>
       <div class="context-summary" aria-label="Selected secret context">
@@ -171,7 +205,7 @@ onDeactivated(reset); onBeforeUnmount(reset)
           <template v-if="row.type !== 'login'"><Button variant="outline" :disabled="busy || row.deleted || !row.effective" @click="show(row)">{{ revealed && revealedRow === rowID(row) ? 'Hide' : 'Reveal' }}</Button><Button variant="outline" size="icon" :aria-label="copyLabel(row)" :title="copiedRow === fieldID(row) ? 'Copied' : copyLabel(row)" :disabled="busy || row.deleted || !row.effective" @click="copyValue(row)"><Check v-if="copiedRow === fieldID(row)" aria-hidden="true" /><Copy v-else aria-hidden="true" /></Button></template>
           <Button v-if="!quickAccess" variant="outline" :disabled="busy || row.deleted || !row.effective" @click="showHistory(row)">History</Button>
           <Button v-if="!quickAccess" variant="outline" :disabled="busy || row.inherited || row.deleted" @click="action({ operation: 'rotate', key: row.name, expected: row.version })">{{ row.type === 'login' ? 'Rotate password' : 'Rotate' }}</Button>
-          <Button v-if="!quickAccess" variant="outline" :disabled="busy || row.inherited" @click="action({ operation: row.deleted ? 'restore' : 'delete', key: row.name })">{{ row.deleted ? 'Restore' : 'Delete' }}</Button>
+          <Button v-if="!quickAccess" variant="outline" :disabled="busy || !owned(row)" @click="action({ operation: row.deleted ? 'restore' : 'delete', key: row.name, resource: row.resource })">{{ row.deleted ? 'Restore' : 'Delete' }}</Button>
         </div></td></tr>
         <tr v-if="!visibleRecords.length"><td colspan="4" class="empty-state">{{ busy ? 'Loading secrets…' : error ? 'Secrets could not be loaded. Try Refresh.' : 'No secrets in this context yet.' }}</td></tr>
       </tbody></table></div>
@@ -193,7 +227,10 @@ onDeactivated(reset); onBeforeUnmount(reset)
       </Dialog>
       <footer v-if="!quickAccess" class="scope-footer"><Button variant="ghost" :disabled="busy || !resource" @click="action({ operation: 'cleanup-retire', resource })">Preview retiring this secret scope</Button></footer>
       <div v-if="pending" class="confirmation" role="dialog" aria-label="Confirm secret change">
-        <h3>Review secret change</h3>
+        <h3 v-if="pending.request.operation === 'delete' || pending.request.operation === 'restore'">
+          {{ pending.request.operation === 'delete' ? 'Delete' : 'Restore' }} {{ pending.request.key }} · {{ ownerLabel }}
+        </h3>
+        <h3 v-else>Review secret change</h3>
         <p v-if="pending.renewed" role="alert">Your change was not applied. Review the updated preview before confirming again.</p>
         <p>{{ pending.message }}</p>
         <ul>
