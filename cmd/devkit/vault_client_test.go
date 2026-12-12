@@ -3,10 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestVaultClientKVAndRedactedErrors(t *testing.T) {
@@ -140,5 +144,107 @@ func TestVaultAuditIsConfiguredDeclaratively(t *testing.T) {
 	}
 	if config["unsafe_allow_api_audit_creation"] == true {
 		t.Fatal("unsafe audit API enabled")
+	}
+}
+
+func TestVaultClientConnectionReuse(t *testing.T) {
+	pool := newVaultTransport()
+	if pool.Proxy != nil || pool.IdleConnTimeout != 30*time.Second || pool.MaxIdleConns != 16 || pool.MaxIdleConnsPerHost != 4 || pool.MaxConnsPerHost != 8 {
+		t.Fatal("unexpected OpenBao transport limits or proxy")
+	}
+	swap(t, &vaultTransport, pool)
+	defer pool.CloseIdleConnections()
+	var accepted atomic.Int32
+	newServer := func(prefix string) *httptest.Server {
+		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			token := r.Header.Get("X-Vault-Token")
+			if r.URL.Path != "/v1/"+prefix+"/"+vaultTestRequestName(token) {
+				t.Error("credential crossed request or origin")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+			if state == http.StateNew {
+				accepted.Add(1)
+			}
+		}
+		server.Start()
+		t.Cleanup(server.Close)
+		return server
+	}
+	a, b := newServer("one"), newServer("two")
+	t.Setenv("HTTP_PROXY", b.URL)
+	call := func(address, prefix string, i int) {
+		token := []string{"fixture-a", "fixture-b", ""}[i%3]
+		client, err := newVaultClient(address, token)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if err := client.call(t.Context(), "GET", prefix+"/"+vaultTestRequestName(token), nil, nil); err != nil {
+			t.Error(err)
+		}
+	}
+	for i := range 30 {
+		call(a.URL, "one", i)
+	}
+	if got := accepted.Load(); got != 1 {
+		t.Fatalf("30 serial requests used %d connections, want 1", got)
+	}
+	var wg sync.WaitGroup
+	for i := range 30 {
+		wg.Go(func() {
+			if i%2 == 0 {
+				call(a.URL, "one", i)
+			} else {
+				call(b.URL, "two", i)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func vaultTestRequestName(token string) string {
+	switch token {
+	case "fixture-a":
+		return "first"
+	case "fixture-b":
+		return "second"
+	case "":
+		return "anonymous"
+	default:
+		return "invalid"
+	}
+}
+
+func TestVaultTransportIdleExpiry(t *testing.T) {
+	pool := newVaultTransport()
+	pool.IdleConnTimeout = 50 * time.Millisecond
+	swap(t, &vaultTransport, pool)
+	defer pool.CloseIdleConnections()
+	closed := make(chan struct{}, 1)
+	s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	s.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateClosed {
+			closed <- struct{}{}
+		}
+	}
+	s.Start()
+	defer s.Close()
+	c, err := newVaultClient(s.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.call(t.Context(), "GET", "test", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("idle OpenBao connection did not expire")
 	}
 }

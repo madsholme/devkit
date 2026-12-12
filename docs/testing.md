@@ -99,6 +99,16 @@ stubbed. Cleanup removes only test-created resources. Set `DEVKIT_SHUTDOWN_UI_RE
 to a temporary descriptor path to pause for browser testing; create that path plus
 `.continue` afterward. Its generated password is test-only; do not publish descriptors.
 
+## Managed OpenBao connections
+
+Run `go test -race ./cmd/devkit -run 'VaultClient|VaultTransport' -count=1`.
+The keep-alive fixture counts accepted connections on a local HTTP server.
+Thirty serial requests, alternating two fixture credentials and anonymous
+access, must share one connection. Concurrent requests to two ports check
+credential isolation. A separate transport with a short idle timeout must close
+its idle connection. Production limits are 30 seconds idle, 16 idle connections
+overall, four idle and eight concurrent connections per host.
+
 ## Review regression checks
 
 Run `go test -race -count=1 ./...` for the integrated suite. For a faster

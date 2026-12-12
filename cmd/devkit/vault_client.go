@@ -48,6 +48,21 @@ func (e vaultError) Error() string {
 	}
 	return fmt.Sprintf("OpenBao request failed (HTTP %d)", e.Code)
 }
+
+// Only pool connections. Credentials belong to each request, including when
+// anonymous status checks and authenticated operations share a loopback port.
+var vaultTransport = newVaultTransport()
+
+func newVaultTransport() *http.Transport {
+	return &http.Transport{
+		Proxy:               nil,
+		IdleConnTimeout:     30 * time.Second,
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 4,
+		MaxConnsPerHost:     8,
+	}
+}
+
 func newVaultClient(address, token string) (*vaultClient, error) {
 	u, e := url.Parse(address)
 	if e != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
@@ -57,7 +72,7 @@ func newVaultClient(address, token string) (*vaultClient, error) {
 	if u.Scheme != "http" || ip == nil || !ip.IsLoopback() || u.Port() == "" {
 		return nil, fail("Managed OpenBao must use an explicit loopback HTTP address/port")
 	}
-	return &vaultClient{strings.TrimRight(address, "/"), token, &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	return &vaultClient{strings.TrimRight(address, "/"), token, &http.Client{Timeout: 15 * time.Second, Transport: vaultTransport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 func validVaultPath(path string) bool {
 	if len(path) > 1024 {
