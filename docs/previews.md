@@ -72,6 +72,24 @@ the preview lock before unsharing and again before deleting data. If a target
 changes, inspect the partial outcomes and repeat the dry run. Earlier removals
 stand and later targets remain untouched.
 
+Before `stop`, `destroy` or GC runs Compose, devkit checks the saved service labels
+against the repository and preview ID and checks every container in the Compose
+project. Missing or conflicting ownership blocks the command. After Compose returns,
+devkit checks the original container IDs and current project membership again.
+Each Docker inspection has a five-second budget. Stop allows retained containers
+only when they are inactive (`exited` or `created`). Destroy and GC require complete
+absence before releasing the saved configuration, pending build marker or media
+ports. These checks cover what Docker reports at that moment. Another tool can
+still start a replacement later.
+
+If verification fails, the command fails and keeps the recovery files. **Compose
+down may already have removed volumes.** The saved model cannot restore their data.
+[Inspect current state](../README.md#inspect-before-cleanup) before retrying.
+Use `devkit containers --json` to check the original IDs and any replacements,
+including after an individual container stop times out. Review GC outcomes and
+repeat the dry run for remaining targets. If a rebuild is unfinished, inspect
+`devkit rebuild PREVIEW --recover --json` before proceeding.
+
 Every review is a fresh build, so build cache and images pile up as previews come
 and go. `devkit prune --yes` trims the Docker build cache to 30 GB and removes images
 older than a week that no container, running or stopped, uses. It works host-wide,

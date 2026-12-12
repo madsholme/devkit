@@ -252,6 +252,11 @@ func applyGC(plan gcPlan) (gcResult, error) {
 				return err
 			}
 			if err := destroy(filepath.Join(runDir(plan.Common, target.ID), "compose.json")); err != nil {
+				warning := destroyWarning
+				if _, blocked := err.(previewCleanupBlocked); blocked {
+					warning = destroyBlockedWarning
+				}
+				target.Warnings = append(target.Warnings, warning)
 				return err
 			}
 			happened("destroy", target.ID, "clean-up: worktree "+target.Source+" is gone")
@@ -305,7 +310,10 @@ func gc(apply bool) error {
 		fmt.Fprintln(stdout, "Run devkit gc --yes to remove their containers, networks, volumes and run dirs.")
 		return nil
 	}
-	if _, err := applyGC(plan); err != nil {
+	if result, err := applyGC(plan); err != nil {
+		for _, t := range result.Targets {
+			fmt.Fprintf(stdout, "  %s\t%s\n", t.ID, t.Outcome)
+		}
 		return err
 	}
 	fmt.Fprintf(stdout, "Destroyed %d preview(s).\n", len(candidates))
@@ -354,7 +362,11 @@ func gcCLI(args []string) (int, error) {
 			r.add("gc.source", "warn", t.ID, "Cannot confirm source worktree removal. Preview kept.")
 		}
 		for _, warning := range t.Warnings {
-			r.add("gc.share", "warn", t.ID, warning)
+			code := "gc.share"
+			if warning == destroyWarning || warning == destroyBlockedWarning {
+				code = "gc.destroy"
+			}
+			r.add(code, "warn", t.ID, warning)
 		}
 	}
 	r.Data = result

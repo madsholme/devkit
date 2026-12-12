@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -94,11 +95,18 @@ func TestLiveBuildRetry(t *testing.T) {
 func TestLiveBuildPendingGuardsAndCleanup(t *testing.T) {
 	shareHost(t)
 	r, path := liveBuildFixture(t, true)
+	members := []container{cleanupContainer(r.common, "demo-main", "a", "running")}
+	swap(t, &hostContainers, func(context.Context) ([]container, error) { return members, nil })
 	var calls []string
 	swap(t, &composeRun, func(_ string, args ...string) error {
 		calls = append(calls, args[0])
-		if args[0] == "build" {
+		switch args[0] {
+		case "build":
 			return fail("interrupted")
+		case "stop":
+			members[0].State = containerState{Status: "exited"}
+		case "down":
+			members = nil
 		}
 		return nil
 	})

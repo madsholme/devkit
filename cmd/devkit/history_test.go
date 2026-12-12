@@ -89,9 +89,8 @@ func TestStopExpiryAndFailuresAreRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 	common := t.TempDir()
-	path := filepath.Join(common, "devkit/runs/demo-live-123/compose.json")
-	os.MkdirAll(filepath.Dir(path), 0o700)
-	os.WriteFile(path, []byte("{}"), 0o600)
+	saveCleanupFixture(t, common, "demo-live-123", nil)
+	swap(t, &hostContainers, withDashboardContainers())
 	swap(t, &repository, func() (string, string, error) { return common, common, nil })
 	swap(t, &assertOwner, noOwnerCheck)
 	swap(t, &composeRun, func(string, ...string) error { return nil })

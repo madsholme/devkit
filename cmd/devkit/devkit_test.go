@@ -327,15 +327,21 @@ func TestRefuseSourceMountsInReviewAndSharedData(t *testing.T) {
 
 func TestStopPreservesAndDestroyRemovesVolumes(t *testing.T) {
 	common := t.TempDir()
-	path := filepath.Join(common, "devkit/runs/demo-live-123/compose.json")
-	os.MkdirAll(filepath.Dir(path), 0o700)
-	os.WriteFile(path, []byte("{}"), 0o600)
+	path := saveCleanupFixture(t, common, "demo-live-123", nil)
+	members := []container{cleanupContainer(common, "demo-live-123", "a", "running")}
+	swap(t, &hostContainers, func(context.Context) ([]container, error) { return members, nil })
 	swap(t, &repository, func() (string, string, error) { return common, common, nil })
 	swap(t, &assertOwner, noOwnerCheck)
 	swap(t, &unshareIfShared, func(string) error { return nil })
 	var calls [][]string
 	swap(t, &composeRun, func(p string, args ...string) error {
 		calls = append(calls, append([]string{p}, args...))
+		switch args[0] {
+		case "stop":
+			members[0].State = containerState{Status: "exited"}
+		case "down":
+			members = nil
+		}
 		return nil
 	})
 	swap[io.Writer](t, &stdout, &bytes.Buffer{})

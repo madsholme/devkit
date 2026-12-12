@@ -451,9 +451,9 @@ var destroyPreview = func(path string) error { return destroyPreviewWith(path, c
 func destroyPreviewWith(path string, run func(string, ...string) error) error {
 	pending, err := pendingInitialBuild(path)
 	if err != nil {
-		return err
+		return previewCleanupBlocked{err}
 	}
-	if err := run(path, "down", "--volumes", "--remove-orphans"); err != nil {
+	if err := runPreviewCleanup(path, "destroy", run); err != nil {
 		return err
 	}
 	if pending != nil {
@@ -522,7 +522,7 @@ func lifecycle(action, name string) error {
 	}
 	switch action {
 	case "stop":
-		err = composeRun(path, "stop")
+		err = runPreviewCleanup(path, "stop", composeRun)
 		if err == nil {
 			err = recordRecoveryStop(name)
 		}

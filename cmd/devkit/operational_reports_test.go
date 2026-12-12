@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -43,13 +44,14 @@ func gcFixture(t *testing.T) gcPlan {
 	r := newGitRepo(t)
 	saved := map[string]map[string]string{}
 	for _, id := range []string{"a", "b", "c"} {
-		saved[id] = map[string]string{"devkit.worktree": filepath.Join(r.temp, id), "devkit.mode": "live"}
-		os.MkdirAll(runDir(r.common, id), 0700)
-		os.WriteFile(filepath.Join(runDir(r.common, id), "compose.json"), []byte("retained"), 0600)
+		saved[id] = map[string]string{managedLabel: "true", "devkit.preview": id, "devkit.repository": r.common,
+			"devkit.worktree": filepath.Join(r.temp, id), "devkit.mode": "live"}
+		saveCleanupFixture(t, r.common, id, saved[id])
 	}
 	swap(t, &repository, func() (string, string, error) { return r.root, r.common, nil })
 	swap(t, &savedPreviews, func(string) (map[string]map[string]string, error) { return saved, nil })
 	swap(t, &dockerContainers, withContainers())
+	swap(t, &hostContainers, withDashboardContainers())
 	swap(t, &unshareIfShared, func(string) error { return nil })
 	swap(t, &gcSilentUnshare, func(string) error { return nil })
 	swap(t, &stdout, io.Discard)
@@ -148,5 +150,85 @@ func TestOperationalReportsGCUnshareWarning(t *testing.T) {
 	result, err := applyGC(p)
 	if err != nil || result.Targets[0].Outcome != "destroyed" || len(result.Targets[0].Warnings) != 1 {
 		t.Fatal(result, err)
+	}
+}
+
+func TestOperationalReportsGCRemainingContainers(t *testing.T) {
+	for _, format := range []string{"text", "json"} {
+		t.Run(format, func(t *testing.T) {
+			scan := savedPreviews
+			p := gcFixture(t)
+			swap(t, &savedPreviews, scan)
+			var calls []string
+			down := func(path string, args ...string) error {
+				calls = append(calls, filepath.Base(filepath.Dir(path)))
+				return nil
+			}
+			swap(t, &composeRun, down)
+			swap(t, &gcSilentDestroy, func(path string) error { return destroyPreviewWith(path, down) })
+			swap(t, &hostContainers, func(context.Context) ([]container, error) {
+				rows := []container{cleanupContainer(p.Common, "b", "b", "running"), cleanupContainer(p.Common, "c", "c", "running")}
+				if len(calls) == 0 {
+					rows = append(rows, cleanupContainer(p.Common, "a", "a", "running"))
+				}
+				return rows, nil
+			})
+			if format == "json" {
+				code, report := validationCLI(t, "gc", "--yes", "--json")
+				targets := report["data"].(map[string]any)["targets"].([]any)
+				if code != 1 || report["complete"] != false || len(targets) != 3 {
+					t.Fatal(code, report)
+				}
+				for i, outcome := range []string{"destroyed", "failed", "not_attempted"} {
+					if targets[i].(map[string]any)["outcome"] != outcome {
+						t.Fatal(targets)
+					}
+				}
+				warnings, _ := targets[1].(map[string]any)["warnings"].([]any)
+				if len(warnings) != 1 || !strings.Contains(warnings[0].(string), "volumes") {
+					t.Fatal("missing partial cleanup warning", report)
+				}
+			} else {
+				var out bytes.Buffer
+				swap(t, &stdout, io.Writer(&out))
+				_, err := dispatch([]string{"gc", "--yes"})
+				if err == nil || !strings.Contains(err.Error(), "volumes") {
+					t.Errorf("missing partial cleanup error: %v", err)
+				}
+				for _, outcome := range []string{"a\tdestroyed", "b\tfailed", "c\tnot_attempted"} {
+					if !strings.Contains(out.String(), outcome) {
+						t.Errorf("missing %s in %s", outcome, out.String())
+					}
+				}
+			}
+			if strings.Join(calls, ",") != "a,b" {
+				t.Errorf("unexpected deletion attempts: %v", calls)
+			}
+			events, err := readHistory("", 0)
+			if err != nil || len(events) != 2 || events[0].Action != "gc" || events[0].OK ||
+				events[1].Action != "destroy" || !events[1].OK || events[1].Preview != "a" {
+				t.Errorf("unexpected history: %+v %v", events, err)
+			}
+			fresh, err := planGC(p.Root, p.Common)
+			if err != nil || len(fresh.Targets) != 2 || fresh.Targets[0].ID != "b" || fresh.Targets[1].ID != "c" {
+				t.Fatalf("fresh plan must preserve failed and unattempted targets only: %+v %v", fresh.Targets, err)
+			}
+		})
+	}
+}
+
+func TestOperationalReportsGCPreflightFailure(t *testing.T) {
+	gcFixture(t)
+	foreign := labelled(map[string]string{"com.docker.compose.project": "a"})
+	foreign.ID = strings.Repeat("a", 64)
+	swap(t, &hostContainers, withDashboardContainers(foreign))
+	swap(t, &gcSilentDestroy, func(path string) error {
+		return destroyPreviewWith(path, func(string, ...string) error { t.Fatal("down on unmanaged project"); return nil })
+	})
+	code, report := validationCLI(t, "gc", "--yes", "--json")
+	first := report["data"].(map[string]any)["targets"].([]any)[0].(map[string]any)
+	warnings, _ := first["warnings"].([]any)
+	if code != 1 || first["outcome"] != "failed" || len(warnings) != 1 || !strings.Contains(warnings[0].(string), "ownership") {
+		t.Fatalf("preflight refusal must be distinguishable from partial cleanup: %v", report)
 	}
 }

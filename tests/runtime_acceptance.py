@@ -24,6 +24,23 @@ def containers(project):
     return json.loads(run("docker", "inspect", *ids, capture=True)) if ids else []
 
 
+def compose_ids(name):
+    return set(run("docker", "ps", "-aq", "--no-trunc", "--filter",
+                   "label=com.docker.compose.project=" + name, capture=True).split())
+
+
+def assert_removed(name, original):
+    assert not compose_ids(name), "Compose containers remain after cleanup"
+    assert original.isdisjoint(run("docker", "ps", "-aq", "--no-trunc", capture=True).split())
+
+
+def destroy(root, name):
+    original = compose_ids(name)
+    run(CLI, "destroy", name, cwd=root)
+    assert_removed(name, original)
+    assert not (root / ".git/devkit/runs" / name).exists()
+
+
 def web(project, branch=None, mode="live"):
     return next(c for c in containers(project)
                 if c["Config"]["Labels"]["devkit.mode"] == mode
@@ -80,7 +97,10 @@ def rebuild_checks(tmp, project, preflight_only=False):
         validation = json.loads(run(CLI, "project", "validate", "--json", cwd=root, capture=True))
         assert validation["complete"]
         context = json.loads(run(CLI, "context", "--json", cwd=root, capture=True))
-        assert any(p["id"] == name for p in context["data"]["previews"])
+        listing = json.loads(run(CLI, "ls", "--json", cwd=root, capture=True))
+        for report in (context, listing):
+            saved_row, = [p for p in report["data"]["previews"] if p["id"] == name]
+            assert saved_row["saved"] is True and saved_row["saved_known"] is True
         (root / "message.txt").write_text("rebuild-v2")
         with (root / "Dockerfile").open("a") as f:
             f.write("\nLABEL acceptance.version=v2\n")
@@ -140,7 +160,7 @@ def rebuild_checks(tmp, project, preflight_only=False):
             record = Path(env["DEVKIT_STATE_DIR"]) / "rebuilds" / name / "operation.json"
             if record.exists():
                 record.unlink()
-            run(CLI, "destroy", name, cwd=root)
+            destroy(root, name)
 
 
 def main():
@@ -234,7 +254,8 @@ def main():
             assert "<strong>1</strong>" in request(a) and "<strong>1</strong>" in request(review)
             run(CLI, "stop", review_id, cwd=root)
             stopped = web(project, mode="review")
-            assert not stopped["State"]["Running"]
+            assert stopped["Id"] == review["Id"] and compose_ids(review_id) == {review["Id"]}
+            assert not stopped["State"]["Running"] and stopped["State"]["Status"] == "exited"
             assert review_marker in exact_logs(root, review_id)
             still_stopped = web(project, mode="review")
             assert not still_stopped["State"]["Running"] and still_stopped["Id"] == stopped["Id"]
@@ -293,6 +314,8 @@ def main():
             targets = {t["id"]: t["outcome"] for t in gc_plan["data"]["targets"]}
             assert targets == {live_id: "kept", review_id: "kept", orphan_id: "planned"}, targets
             assert {c["Id"] for c in containers(project)} == before
+            orphan_ids = compose_ids(orphan_id)
+            assert orphan_ids == {b["Id"]}
             gc_applied = json.loads(run(CLI, "gc", "--yes", "--json", cwd=root, capture=True))
             assert gc_applied["complete"] and gc_applied["data"]["apply"]
             targets = {t["id"]: t["outcome"] for t in gc_applied["data"]["targets"]}
@@ -301,13 +324,14 @@ def main():
                 after = next(c for c in containers(project) if c["Id"] == prior["Id"])
                 assert after["Mounts"] == prior["Mounts"]
                 assert "<strong>1</strong>" in request(after)
-            assert b["Id"] not in {c["Id"] for c in containers(project)}
+            assert_removed(orphan_id, orphan_ids)
+            assert not (root / ".git/devkit/runs" / orphan_id).exists()
             print("PASS: GC JSON exact orphan outcome; surviving containers, volumes and data retained", flush=True)
             rebuild_checks(tmp, project + "-rebuild")
         finally:
             subprocess.run(["docker", "rm", "-f", proxy], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             for path in (root / ".git/devkit/runs").glob("*/compose.json"):
-                run(CLI, "destroy", path.parent.name, cwd=root)
+                destroy(root, path.parent.name)
             if not network_exists:
                 run("docker", "network", "rm", "devkit-proxy")
     print("PASS: test containers and volumes cleaned up; downloaded image caches retained", flush=True)
