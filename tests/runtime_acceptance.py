@@ -63,6 +63,38 @@ def exact_logs(root, name):
     return run(CLI, "logs", "--preview", name, "--tail", "100", "--since", "10m", cwd=root, capture=True)
 
 
+def check_initial_storage(root, project, name, initial, saved, before):
+    def snapshot(row):
+        return (row["Id"], row["State"]["StartedAt"], row["State"]["Running"],
+                sorted(row["Mounts"], key=lambda m: m["Destination"]), row["HostConfig"]["Tmpfs"])
+
+    plan = json.loads(run(CLI, "rebuild", name, "--json", cwd=root, capture=True))
+    assert plan["complete"] and not plan["data"]["apply"] and plan["data"]["runtime"] == "running"
+    assert saved.read_bytes() == before and snapshot(web(project)) == snapshot(initial)
+
+    # Change only the expected source in both disposable inputs, so compatibility
+    # passes and the real running container supplies independent drift evidence.
+    recipe = root / "compose.live.yaml"
+    original = recipe.read_text()
+    changed = json.loads(before)
+    changed["secrets"]["fixture"]["file"] = str(root / "alternate.txt")
+    try:
+        recipe.write_text(original.replace("file: ./fixture.txt", "file: ./alternate.txt"))
+        saved.write_text(json.dumps(changed))
+        blocked = subprocess.run([CLI, "rebuild", name, "--json"], cwd=root, env=env,
+                                 text=True, capture_output=True)
+        assert blocked.returncode == 1
+        check, = json.loads(blocked.stdout)["checks"]
+        assert check["code"] == "rebuild.runtime" and check["status"] == "fail"
+        assert all(s in check["message"] for s in ("web", "/run/secrets/fixture", "source"))
+        assert all(s not in blocked.stdout + blocked.stderr for s in (str(root), "alternate.txt", "sentinel-key"))
+        assert snapshot(web(project)) == snapshot(initial)
+        assert not (Path(env["DEVKIT_STATE_DIR"]) / "rebuilds" / name).exists()
+    finally:
+        saved.write_bytes(before)
+        recipe.write_text(original)
+
+
 def rebuild_checks(tmp, project, preflight_only=False):
     root = Path(tmp) / "rebuild"
     shutil.copytree(KIT / "project-template", root)
@@ -71,7 +103,19 @@ def rebuild_checks(tmp, project, preflight_only=False):
     cfg["wait_timeout"] = 4
     (root / "devkit.json").write_text(json.dumps(cfg))
     model = (root / "compose.live.yaml").read_text().replace("image: python:3.13-slim", "image: devkit/" + project + ":live\n    build: .")
-    model = model.replace("      - .:/app:ro\n", "")
+    (root / "assets/contracts").mkdir(parents=True)
+    (root / "fixture.txt").write_text("sentinel-key")
+    (root / "alternate.txt").write_text("alternate")
+    model = model.replace("      - .:/app:ro\n", """      - ./assets:/assets:ro,z
+      - ./assets/contracts:/assets/contracts:ro
+      - ./message.txt:/preview/message:ro
+""")
+    model = model.replace("    healthcheck:", """    secrets:
+      - fixture
+    tmpfs:
+      - /tmp
+    healthcheck:""")
+    model += "\nsecrets:\n  fixture:\n    file: ./fixture.txt\n"
     # Exercise multiple checks within the four-second failure budget even on
     # busy hosts. Keep the real HTTP probe and the same unhealthy-path assertion.
     model = model.replace("interval: 3s", "interval: 500ms")
@@ -94,6 +138,9 @@ def rebuild_checks(tmp, project, preflight_only=False):
         saved = root / ".git/devkit/runs" / name / "compose.json"
         before = saved.read_bytes()
         assert "<strong>1</strong>" in request(initial, "POST")
+        check_initial_storage(root, project, name, initial, saved, before)
+        assert "<strong>1</strong>" in request(initial)
+        print("PASS: unchanged storage plans immediately, changed secret source blocks without mutation", flush=True)
         validation = json.loads(run(CLI, "project", "validate", "--json", cwd=root, capture=True))
         assert validation["complete"]
         context = json.loads(run(CLI, "context", "--json", cwd=root, capture=True))
@@ -115,7 +162,8 @@ def rebuild_checks(tmp, project, preflight_only=False):
         assert applied["data"]["apply"]
         updated = web(project)
         assert updated["Id"] != initial["Id"] and updated["Image"] != initial["Image"]
-        assert updated["Mounts"] == initial["Mounts"]
+        assert sorted(updated["Mounts"], key=lambda m: m["Destination"]) == sorted(
+            initial["Mounts"], key=lambda m: m["Destination"])
         assert updated["Config"]["Labels"]["devkit.url"] == initial["Config"]["Labels"]["devkit.url"]
         assert "rebuild-v2" in request(updated) and "<strong>1</strong>" in request(updated)
         print("PASS: rebuilt image serves new behavior at the same URL with SQLite sentinel retained", flush=True)

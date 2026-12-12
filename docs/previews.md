@@ -128,6 +128,15 @@ remote/out-of-checkout build contexts, additional build contexts/tags/cache expo
 ownership evidence. Existing media allocation must match exactly; no ports are
 allocated. Review previews and existing-stack registrations cannot be rebuilt.
 
+The runtime check matches mounts by service and container destination, regardless
+of Docker's listing order. It resolves named volumes to their Compose-scoped names,
+checks bind sources and access modes, and expects file-backed Compose secrets and
+configs as read-only binds. It checks service `tmpfs` entries separately against
+Docker's tmpfs settings. Unverifiable file sources and missing, extra or duplicate
+destinations block the plan. A `rebuild.runtime` mount error identifies the service,
+container destination and differing attributes without printing host sources or
+option values. Investigate the mismatch before applying an update.
+
 No prepare/check/build/publish hook executes. Compose builds do execute Dockerfiles;
 new images or app startup may migrate database contents. Storage retention is not
 an application transaction, backup or rollback guarantee. Builds use the current

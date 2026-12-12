@@ -272,29 +272,8 @@ func validateRebuildRuntime(op rebuildOperation, rows []container) (bool, error)
 		seen[service] = true
 		running = running || c.State.Running
 		stopped = stopped || !c.State.Running
-		mounts, _ := asObject(services[service])["volumes"].([]any)
-		if len(mounts) != len(c.Mounts) {
-			return false, fail("Observed storage differs from saved mounts")
-		}
-		for _, v := range mounts {
-			m := asObject(v)
-			matched := false
-			for _, actual := range c.Mounts {
-				if actual.Destination != str(m, "target") || actual.Type != str(m, "type") || actual.RW == truthy(m["read_only"]) {
-					continue
-				}
-				if actual.Type == "volume" {
-					matched = actual.Name == str(object(object(op.Old, "volumes"), str(m, "source")), "name")
-				} else {
-					matched = actual.Source == str(m, "source")
-				}
-				if matched {
-					break
-				}
-			}
-			if !matched {
-				return false, fail("Observed storage does not match the saved preview")
-			}
+		if err := validateRebuildMounts(op.Old, service, c); err != nil {
+			return false, err
 		}
 	}
 	recovering := op.Built && (op.Phase == "applying" || op.Phase == "failed")

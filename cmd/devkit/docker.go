@@ -28,7 +28,12 @@ type container struct {
 		Cmd          []string
 	}
 	HostConfig struct {
-		AutoRemove    bool
+		AutoRemove bool
+		Tmpfs      map[string]string
+		Mounts     []struct {
+			Type, Target  string
+			VolumeOptions containerVolumeOptions
+		}
 		RestartPolicy struct{ Name string }
 		PortBindings  map[string][]struct {
 			HostIP   string `json:"HostIp"`
@@ -42,10 +47,19 @@ type container struct {
 			Aliases   []string
 		}
 	}
-	Mounts []struct {
-		Type, Name, Source, Destination string
-		RW                              bool
-	}
+	Mounts []containerMount
+}
+
+type containerMount struct {
+	Type, Name, Source, Destination string
+	Mode, Propagation               string
+	RW                              bool
+	volumeOptions                   containerVolumeOptions // joined from HostConfig.Mounts by target
+}
+
+type containerVolumeOptions struct {
+	NoCopy  bool
+	Subpath string
 }
 
 type containerState struct {

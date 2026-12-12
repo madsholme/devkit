@@ -403,7 +403,11 @@ live app, changes its image behavior and verifies the same URL and SQLite sentin
 survive. It checks build failure, failed health application, blocked stale resume,
 same-candidate recovery and stopped staging. Config/state directories are disposable;
 fixture teardown explicitly retires only its own operation records before deletion.
-`DEVKIT_REBUILD_PREFLIGHT=1` selects the early validate/context/dry-run fixture;
+`DEVKIT_REBUILD_PREFLIGHT=1` selects the early validate/context/dry-run fixture.
+It plans immediately after creation with nested binds, SELinux relabeling, a
+file secret, tmpfs and a named volume. It then changes the expected secret file
+in the disposable inputs and requires a redacted runtime mismatch. Both dry runs
+must preserve the running container, mounts and SQLite sentinel.
 `DEVKIT_REBUILD_ONLY=1` selects the complete rebuild fixture. Both still require the
 runtime opt-in. Downloaded/build image caches remain; containers and volumes are removed.
 
