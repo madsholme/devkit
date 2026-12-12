@@ -243,31 +243,34 @@ var savedPreviews = func(common string) (map[string]map[string]string, error) {
 			return nil, err
 		}
 		id := filepath.Base(filepath.Dir(path))
-		labels := map[string]string{}
-		var source map[string]string
-		services := object(project, "services")
-		for _, name := range sortedKeys(services) {
-			raw := object(asObject(services[name]), "labels")
-			l := stringMap(raw)
-			if l[managedLabel] != "true" {
-				continue
-			}
-			current := previewSourceLabels(l)
-			_, hasID := raw["devkit.preview"]
-			_, hasRepo := raw["devkit.repository"]
-			_, hasPath := raw["devkit.worktree"]
-			if (hasID && l["devkit.preview"] != id) || (hasRepo && l["devkit.repository"] != common) ||
-				(hasPath && l["devkit.worktree"] == "") || (source != nil && !maps.Equal(source, current)) {
-				labels = nil
-				break
-			}
-			if source == nil {
-				labels, source = l, current
-			}
-		}
-		previews[id] = labels
+		previews[id] = savedSourceLabels(project, common, id)
 	}
 	return previews, nil
+}
+
+func savedSourceLabels(project map[string]any, common, id string) map[string]string {
+	labels := map[string]string{}
+	var source map[string]string
+	services := object(project, "services")
+	for _, name := range sortedKeys(services) {
+		raw := object(asObject(services[name]), "labels")
+		l := stringMap(raw)
+		if l[managedLabel] != "true" {
+			continue
+		}
+		current := previewSourceLabels(l)
+		_, hasID := raw["devkit.preview"]
+		_, hasRepo := raw["devkit.repository"]
+		_, hasPath := raw["devkit.worktree"]
+		if (hasID && l["devkit.preview"] != id) || (hasRepo && l["devkit.repository"] != common) ||
+			(hasPath && l["devkit.worktree"] == "") || (source != nil && !maps.Equal(source, current)) {
+			return nil
+		}
+		if source == nil {
+			labels, source = l, current
+		}
+	}
+	return labels
 }
 
 func liveIdentity(root string) (branch, identity string, err error) {

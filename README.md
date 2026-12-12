@@ -202,6 +202,37 @@ API access is also available for app-owned storage over LAN/Tailscale HTTPS. See
 Run lifecycle commands inside the owning Git repository; `ls` works anywhere. See
 [Previews](docs/previews.md) for what each command does to a preview and its data.
 
+## Inspect before cleanup
+
+From the owning checkout, replace `SLUG` with the exact project name. These
+commands inspect current state and show two separate dry runs.
+
+```sh
+devkit context --json
+devkit ls --json
+devkit containers --json
+devkit vms --json
+devkit gc --json
+devkit cleanup --project SLUG
+```
+
+Check `complete` and `checks` before acting. In `ls` and `context`, `saved`
+indicates a verified saved Compose model when `saved_known` is true. A false or
+missing `saved_known` means the association is unknown. Check the container
+inventory separately for what is still running.
+
+- `devkit destroy [preview]` acts immediately and accepts no `--yes`. Omitting
+  the ID selects the current worktree's preview. Destroy removes disposable
+  volumes. For an unfinished rebuild, inspect `devkit rebuild PREVIEW --recover --json`
+  and follow [rebuild recovery](docs/previews.md#inspect-and-rebuild-a-live-preview).
+- `gc --yes` destroys confirmed orphan previews in this repository.
+  `cleanup --project SLUG --yes` stops and unregisters configured standalone QEMU
+  guests for that project. Files are retained unless you explicitly request a
+  configured purge. [Secret retirement](docs/secrets.md) is separate.
+- A timeout from `devkit stop --container NAME_OR_FULL_ID` leaves the outcome
+  uncertain. Docker may still be waiting for a graceful exit. Check the full
+  container ID in `devkit containers --json` again before retrying.
+
 ## Documentation
 
 - [Agent skills](docs/agent-skills.md): bundled workflows, installation, project guidance and safe updates for Codex and Claude Code.

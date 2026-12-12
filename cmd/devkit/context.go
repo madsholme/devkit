@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 type previewView struct {
@@ -15,6 +17,7 @@ type previewView struct {
 	SavedCommit string                 `json:"saved_commit"`
 	SourceHead  *string                `json:"source_head"`
 	Saved       bool                   `json:"saved"`
+	SavedKnown  bool                   `json:"saved_known"`
 	Containers  []previewContainerView `json:"containers"`
 }
 type previewContainerView struct {
@@ -31,44 +34,141 @@ func projectContainerView(c container) previewContainerView {
 	return previewContainerView{c.ID, c.Config.Labels["com.docker.compose.service"], containerStatus(c.State), c.Image}
 }
 func listingJSON() (int, error) {
-	r := newReport("ls", map[string]any{"previews": []previewView{}})
-	rows, err := dockerContainers()
-	if err != nil {
-		r.unavailable("containers.inventory", "docker", "Docker preview inventory is unavailable.")
-		return r.write(true)
-	}
-	found := map[string]previewView{}
-	trees := map[string][]worktree{}
-	for _, c := range rows {
-		l := c.Config.Labels
-		id := l["devkit.preview"]
-		if !isWeb(l) || id == "" {
-			continue
-		}
-		view := previewProjection(id, l)
-		if head := liveHead(l, trees); head != "" {
-			view.SourceHead = &head
-		}
-		found[id] = view
-	}
-	for _, c := range rows {
-		id := c.Config.Labels["devkit.preview"]
-		view, ok := found[id]
-		if !ok || c.Config.Labels["devkit.mode"] != view.Mode {
-			continue
-		}
-		view.Containers = append(view.Containers, projectContainerView(c))
-		found[id] = view
-	}
-	views := []previewView{}
-	for _, id := range sortedKeys(found) {
-		v := found[id]
-		sort.Slice(v.Containers, func(i, j int) bool { return v.Containers[i].ID < v.Containers[j].ID })
-		views = append(views, v)
-	}
-	r.Data = map[string]any{"previews": views}
+	r := newReport("ls", nil)
+	r.Data = map[string]any{"previews": reportPreviewViews(&r, "", "")}
 	return r.write(true)
 }
+
+// ls starts with visible Docker previews. Context also includes saved models
+// for the checkout, even when Docker returned no usable inventory.
+func reportPreviewViews(r *operationReport, checkout, common string) []previewView {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	rows, err := observeContainers(ctx)
+	if err != nil {
+		r.unavailable("containers.inventory", "docker", "Docker inventory is incomplete. Check Docker access and inspect containers again.")
+	}
+	if r.Command == "context" && common == "" {
+		return []previewView{}
+	}
+	groups := map[string]map[string][]container{}
+	if checkout != "" {
+		groups[common] = map[string][]container{}
+	}
+	for _, c := range managedContainers(rows) {
+		l := c.Config.Labels
+		repo, id := l["devkit.repository"], l["devkit.preview"]
+		if id == "" || (checkout != "" && repo != common) {
+			continue
+		}
+		if groups[repo] == nil {
+			groups[repo] = map[string][]container{}
+		}
+		groups[repo][id] = append(groups[repo][id], c)
+	}
+	views := []previewView{}
+	for _, repo := range sortedKeys(groups) {
+		views = append(views, repositoryPreviewViews(ctx, r, repo, checkout, groups[repo])...)
+	}
+	sort.SliceStable(views, func(i, j int) bool { return views[i].ID < views[j].ID })
+	return views
+}
+
+func repositoryPreviewViews(ctx context.Context, r *operationReport, repo, checkout string, groups map[string][]container) []previewView {
+	var saved map[string]map[string]string
+	var trees []worktree
+	if repo != "" {
+		var err error
+		saved, err = reportSaved(ctx, repo, groups, checkout != "")
+		if err != nil {
+			r.unavailable("previews.saved", "repository", "Cannot inspect saved previews. Verify Git metadata and access to the runs directory.")
+		} else {
+			trees, err = observationTrees(ctx, repo)
+			if err != nil {
+				r.unavailable("git.worktrees", "repository", "Check Git worktree registrations.")
+			}
+		}
+	}
+	belongs := func(l map[string]string) bool {
+		path, _, ok := sourceWorktree(l, trees)
+		return ok && path == checkout
+	}
+	for id, model := range saved {
+		if model == nil {
+			r.unavailable("previews.saved", id, "Cannot read saved configuration. Inspect its source labels and file permissions.")
+		} else if checkout != "" && belongs(model) && groups[id] == nil {
+			groups[id] = []container{}
+		}
+	}
+	var views []previewView
+	for _, id := range sortedKeys(groups) {
+		model, exists := saved[id]
+		var labels map[string]string
+		containers := []previewContainerView{}
+		for _, c := range groups[id] {
+			l := c.Config.Labels
+			if checkout != "" && !belongs(l) {
+				continue
+			}
+			if isWeb(l) || (checkout != "" && labels == nil) {
+				labels = l
+			}
+			containers = append(containers, projectContainerView(c))
+		}
+		if checkout != "" && belongs(model) {
+			labels = model
+		}
+		if labels == nil {
+			continue
+		}
+		view := previewProjection(id, labels)
+		view.Containers = containers
+		sort.Slice(view.Containers, func(i, j int) bool { return view.Containers[i].ID < view.Containers[j].ID })
+		if path, present, _ := sourceWorktree(labels, trees); present && view.Mode == "live" {
+			if head, err := observationGit(ctx, path, "rev-parse", "HEAD"); err == nil && head != "" {
+				view.SourceHead = &head
+			}
+		}
+		switch {
+		case !previewID.MatchString(id):
+			r.unavailable("previews.saved", "preview", "Invalid preview identity. Inspect container labels.")
+		case repo != "" && (saved == nil || (exists && model == nil)):
+			// The repository or model check already records why this is unknown.
+		case !matchingPreviewSources(model, groups[id]):
+			r.unavailable("previews.saved", id, "Preview source labels conflict. Inspect the owning checkout and retained containers.")
+		case repo == "" || view.Mode == "" || (exists && (model["devkit.repository"] == "" || model["devkit.preview"] == "" || model["devkit.mode"] == "")):
+			r.add("previews.saved", "warn", id, "Legacy preview lacks association metadata. Inspect its owning checkout.")
+		default:
+			view.Saved, view.SavedKnown = exists, true
+		}
+		views = append(views, view)
+	}
+	return views
+}
+
+// Optional labels absent in older models do not override conflicting
+// values supplied by different retained services.
+func matchingPreviewSources(model map[string]string, rows []container) bool {
+	source := previewSourceLabels(model)
+	for _, c := range rows {
+		labels := c.Config.Labels
+		if project := labels["com.docker.compose.project"]; project != "" && project != labels["devkit.preview"] {
+			return false
+		}
+		for key, value := range previewSourceLabels(labels) {
+			if value == "" {
+				continue
+			}
+			if source[key] != "" && source[key] != value {
+				return false
+			}
+			source[key] = value
+		}
+	}
+	mode := source["devkit.mode"]
+	return mode == "" || mode == "live" || mode == "review"
+}
+
 func contextCLI(args []string) (int, error) {
 	p, v, e := splitArgs(args, nil, map[string]bool{"--json": true})
 	if e != nil || len(p) > 0 {
@@ -85,7 +185,6 @@ func contextCLI(args []string) (int, error) {
 		data["recipe"] = configFile(root)
 	}
 	gitRoot, common, gitErr := repository()
-	found := map[string]previewView{}
 	if gitErr == nil {
 		head, herr := git(gitRoot, "rev-parse", "HEAD")
 		branch, identity, ierr := liveIdentity(gitRoot)
@@ -95,50 +194,8 @@ func contextCLI(args []string) (int, error) {
 		} else {
 			data["git"] = map[string]any{"head": head, "branch": branch, "identity": identity, "dirty": dirty != ""}
 		}
-		saved, serr := savedPreviews(common)
-		trees, terr := worktreesOf(gitRoot)
-		if serr != nil || terr != nil {
-			r.unavailable("previews.saved", "checkout", "Saved preview associations are unavailable.")
-		} else {
-			for id, l := range saved {
-				path, _, ok := sourceWorktree(l, trees)
-				if !ok || resolve(path) != resolve(gitRoot) || l["devkit.repository"] != common {
-					continue
-				}
-				view := previewProjection(id, l)
-				view.Saved = true
-				if view.Mode == "live" && herr == nil {
-					view.SourceHead = &head
-				}
-				found[id] = view
-			}
-		}
 	}
-	rows, err := dockerContainers()
-	if err != nil {
-		r.unavailable("containers.inventory", "docker", "Docker inventory is unavailable; saved metadata is not runtime evidence.")
-	} else {
-		for _, c := range rows {
-			l := c.Config.Labels
-			if gitErr != nil || l["devkit.repository"] != common || resolve(l["devkit.worktree"]) != resolve(gitRoot) {
-				continue
-			}
-			id := l["devkit.preview"]
-			view, ok := found[id]
-			if !ok {
-				view = previewProjection(id, l)
-			}
-			view.Containers = append(view.Containers, projectContainerView(c))
-			found[id] = view
-		}
-	}
-	previews := []previewView{}
-	for _, id := range sortedKeys(found) {
-		v := found[id]
-		sort.Slice(v.Containers, func(i, j int) bool { return v.Containers[i].ID < v.Containers[j].ID })
-		previews = append(previews, v)
-	}
-	data["previews"] = previews
+	data["previews"] = reportPreviewViews(&r, gitRoot, common)
 	if len(cfg.VMs) > 0 {
 		validateProjectVMs(&r, root, cfg, "", false)
 	}

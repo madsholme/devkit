@@ -123,6 +123,14 @@ func optionalArg(command string, args []string) (string, error) {
 	return "", nil
 }
 
+func previewLifecycleArg(command string, args []string) (string, error) {
+	name, err := optionalArg(command, args)
+	if len(args) > 1 || (len(args) == 1 && err == nil && (name == "" || strings.HasPrefix(name, "-"))) {
+		return "", usageError("usage: devkit " + command + " [preview]")
+	}
+	return name, err
+}
+
 func flags(command string) *flag.FlagSet {
 	set := flag.NewFlagSet(command, flag.ContinueOnError)
 	set.SetOutput(io.Discard)
@@ -482,7 +490,7 @@ func dispatchCommand(args []string) (int, error) {
 		}
 		return 0, showHistory(name, limit)
 	case "start", "stop", "destroy":
-		name, err := optionalArg(command, rest)
+		name, err := previewLifecycleArg(command, rest)
 		if err != nil {
 			return 2, err
 		}
