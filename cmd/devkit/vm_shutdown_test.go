@@ -276,3 +276,86 @@ func TestNativeLibvirtShutdownUsesExactLocalDomain(t *testing.T) {
 		t.Fatal("remote URI accepted")
 	}
 }
+
+func TestQMPRelativeSocketRevalidation(t *testing.T) {
+	for _, mode := range []string{"powerdown", "wrong PID", "replace before dial", "unlink after query"} {
+		t.Run(mode, func(t *testing.T) {
+			server, calls := fakeQMP(t, "running", false)
+			cwd := filepath.Dir(server.qmp)
+			v := qmpProcessFixture(t, cwd, "unix:qmp,server,nowait")
+			id := liveVMControlID(v)
+			if id == "" {
+				t.Fatal("relative socket missed")
+			}
+			if mode == "replace before dial" {
+				if err := os.Remove(server.qmp); err != nil {
+					t.Fatal(err)
+				}
+				next, err := net.ListenUnix("unix", &net.UnixAddr{Name: server.qmp, Net: "unix"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer next.Close()
+				rows, _ := processVMs()
+				if len(rows) != 1 || liveVMControlID(rows[0]) == id || liveVMControlID(rows[0]) == "" {
+					t.Fatal("socket replacement did not rotate control ID")
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+				if err := qmpPowerdown(ctx, v, func() error { return nil }); err == nil {
+					t.Fatal("dialed a replacement socket")
+				}
+				assertNoQMPDial(t, next)
+				return
+			}
+			want := "qmp_capabilities,query-status,system_powerdown"
+			if mode == "wrong PID" {
+				v.PID++
+				want = ""
+			}
+			err := qmpPowerdown(context.Background(), v, func() error {
+				if mode == "unlink after query" {
+					want = "qmp_capabilities,query-status"
+					if err := os.Remove(server.qmp); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return nil
+			})
+			if (err == nil) != (mode == "powerdown") {
+				t.Fatalf("unexpected shutdown result: %v", err)
+			}
+			select {
+			case seen := <-calls:
+				if got := strings.Join(seen, ","); got != want {
+					t.Fatalf("sent %q, want %q", got, want)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("missing peer observation")
+			}
+		})
+	}
+}
+
+func TestLiveVMStopSocketDisappearsBeforeExit(t *testing.T) {
+	v, calls := fakeQMP(t, "running", false)
+	v.Name = "guest"
+	reads := 0
+	swap(t, &liveVMScan, func(context.Context) ([]virtualMachine, error) {
+		reads++
+		switch reads {
+		case 3:
+			v.qmp = ""
+		case 4:
+			return nil, nil
+		}
+		return []virtualMachine{v}, nil
+	})
+	swap(t, &liveStopTimeout, time.Second)
+	if err := stopLiveVM(liveVMControlID(v)); err != nil || reads != 4 {
+		t.Fatalf("did not wait for original process exit: %v (reads %d)", err, reads)
+	}
+	if got := strings.Join(<-calls, ","); got != "qmp_capabilities,query-status,system_powerdown" {
+		t.Fatal(got)
+	}
+}

@@ -73,6 +73,8 @@ type virtualMachine struct {
 	Connections    []vmConnection `json:"connections"`
 	ConnectionNote string         `json:"connection_note,omitempty"`
 	qmp            string
+	qmpRelative    string
+	qmpIdentity    string
 	cwd            string
 	diskTargets    []string
 	disks          []vmDisk
@@ -352,6 +354,7 @@ func setVMDisplay(vm *virtualMachine, kind string) {
 func parseQEMU(pid int, args []string) virtualMachine {
 	vm := virtualMachine{ID: fmt.Sprintf("pid-%d", pid), PID: pid, Name: fmt.Sprintf("QEMU %d", pid), Source: "qemu", State: "running", Display: "unknown", Graphics: []string{}, Connections: []vmConnection{}}
 	headless := false
+	qmpSeen := false
 	for i := 1; i < len(args); i++ {
 		flag := args[i]
 		if flag == "-nographic" {
@@ -393,11 +396,15 @@ func parseQEMU(pid int, args []string) virtualMachine {
 			} else {
 				setVMDisplay(&vm, "local")
 			}
-		case "-qmp":
-			address := strings.Split(v, ",")[0]
-			if strings.HasPrefix(address, "unix:/") && (o["server"] == "on" || strings.Contains(v, ",server,") || strings.HasSuffix(v, ",server")) {
-				vm.qmp = strings.TrimPrefix(address, "unix:")
+		case "-qmp", "--qmp", "-qmp-pretty", "--qmp-pretty":
+			if qmpSeen || flag != "-qmp" {
+				vm.qmp, vm.qmpRelative = "", ""
+			} else if address := qmpUnixServer(v); filepath.IsAbs(address) {
+				vm.qmp = address
+			} else {
+				vm.qmpRelative = address
 			}
+			qmpSeen = true
 		case "-spice":
 			setVMDisplay(&vm, "spice")
 			if vmPort(o["tls-port"]) != 0 {
@@ -556,6 +563,12 @@ func processVMs() ([]virtualMachine, []string) {
 			vm.State = "paused"
 		}
 		vm.cwd, _ = os.Readlink(filepath.Join(dir, "cwd"))
+		if vm.qmpRelative != "" {
+			if file, identity, err := pinRelativeQMP(vm.cwd, vm.qmpRelative); err == nil {
+				vm.qmp, vm.qmpIdentity = file.Name(), identity
+				file.Close()
+			}
+		}
 		for j := range vm.disks {
 			if p := vm.disks[j].path; p != "" && !filepath.IsAbs(p) {
 				cwd, err := os.Readlink(filepath.Join(dir, "cwd"))

@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -403,5 +404,134 @@ func TestVMHomeAndAwayTunnelCommands(t *testing.T) {
 		if endpoint.Host == "100.126.112.0" && endpoint.Network != "tailscale" {
 			t.Fatalf("not away: %+v", endpoint)
 		}
+	}
+}
+
+// Observe the socket through the same /proc fields used by live discovery.
+func qmpProcessFixture(t *testing.T, cwd string, endpoints ...string) virtualMachine {
+	t.Helper()
+	root := t.TempDir()
+	swap(t, &vmProcRoot, root)
+	dir := filepath.Join(root, strconv.Itoa(os.Getpid()))
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/usr/bin/qemu-kvm", filepath.Join(dir, "exe")); err != nil {
+		t.Fatal(err)
+	}
+	if cwd != "" {
+		if err := os.Symlink(cwd, filepath.Join(dir, "cwd")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	args := []string{"qemu-kvm", "-name", "guest"}
+	for _, ep := range endpoints {
+		args = append(args, "-qmp", ep)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "cmdline"), []byte(strings.Join(args, "\x00")+"\x00"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "stat"), []byte("1 (guest) S "+strings.Repeat("0 ", 18)+"42 0 0"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rows, warnings := processVMs()
+	if len(rows) != 1 || len(warnings) != 0 || rows[0].start != 42 {
+		t.Fatalf("unexpected process inventory: %v, %v", rows, warnings)
+	}
+	return rows[0]
+}
+
+func TestQMPRelativeSocket(t *testing.T) {
+	root := t.TempDir()
+	cwd := filepath.Join(root, "guest")
+	dir := filepath.Join(cwd, "run")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "private.sock")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	// A replacement directory with the kernel's deleted suffix cannot
+	// stand in for the guest's former cwd, even with a real socket inside.
+	deleted := cwd + " (deleted)"
+	if err := os.MkdirAll(filepath.Join(deleted, "run"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(path, filepath.Join(deleted, "run", "private.sock")); err != nil {
+		t.Fatal(err)
+	}
+	for name, dest := range map[string]string{
+		filepath.Join(root, "linked"): cwd,
+		filepath.Join(cwd, "linked"):  dir,
+		filepath.Join(cwd, "alias"):   path,
+	} {
+		if err := os.Symlink(dest, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(cwd, "regular"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	const good = "unix:./run/private.sock,server=on,wait=off"
+	for _, tc := range []struct {
+		name, cwd, endpoint string
+		extra               []string
+	}{
+		{"valid", cwd, good, nil},
+		{"missing cwd", "", good, nil},
+		{"deleted cwd", deleted, good, nil},
+		{"linked cwd", filepath.Join(root, "linked"), good, nil},
+		{"traversal", cwd, "unix:../guest/run/private.sock,server", nil},
+		{"linked directory", cwd, "unix:linked/private.sock,server", nil},
+		{"linked socket", cwd, "unix:alias,server", nil},
+		{"missing socket", cwd, "unix:missing,server", nil},
+		{"ordinary file", cwd, "unix:regular,server", nil},
+		{"ambiguous", cwd, good, []string{"unix:" + path + ",server"}},
+		{"conflicting options", cwd, good + ",server=off", nil},
+		{"abstract", cwd, good + ",abstract=on", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := qmpProcessFixture(t, tc.cwd, append([]string{tc.endpoint}, tc.extra...)...)
+			addLiveVMControls(&v)
+			if tc.name == "valid" {
+				if v.qmp != path || !strings.HasPrefix(v.ControlID, "live-") || strings.Join(v.Actions, ",") != "stop" {
+					t.Fatalf("missing relative QMP stop: %v %q", v.Actions, v.ControlNote)
+				}
+			} else if v.ControlID != "" || len(v.Actions) != 0 || !strings.Contains(v.ControlNote, "absolute") {
+				t.Fatalf("expected refusal with absolute-path guidance: %v %q", v.Actions, v.ControlNote)
+			}
+			b, err := json.Marshal(v)
+			if err != nil || strings.Contains(string(b), root) || strings.Contains(string(b), "private.sock") {
+				t.Fatalf("private QMP metadata in inventory: %s (%v)", b, err)
+			}
+		})
+	}
+	assertNoQMPDial(t, listener)
+}
+
+func TestQMPAdditionalServerRefusesNativeStop(t *testing.T) {
+	v := parseQEMU(42, []string{"qemu-kvm", "-qmp", "unix:/tmp/sock,server", "-qmp-pretty", "unix:other,server"})
+	v.start = 1
+	addLiveVMControls(&v)
+	if v.ControlID != "" || len(v.Actions) != 0 {
+		t.Fatal("ambiguous QMP servers were granted stop authority")
+	}
+}
+
+func assertNoQMPDial(t *testing.T, listener *net.UnixListener) {
+	t.Helper()
+	if err := listener.SetDeadline(time.Now().Add(20 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := listener.Accept()
+	if err == nil {
+		conn.Close()
+		t.Fatal("unexpected QMP connection")
+	}
+	if timeout, ok := err.(net.Error); !ok || !timeout.Timeout() {
+		t.Fatal(err)
 	}
 }

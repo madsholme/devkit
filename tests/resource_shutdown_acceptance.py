@@ -49,12 +49,18 @@ def main():
             disk = root / 'boot.img'
             disk.write_bytes(code + bytes(510-len(code)) + b'\x55\xaa' + bytes(1474560-512))
             disk_hash = hashlib.sha256(disk.read_bytes()).hexdigest()
+            # Keep the guest cwd distinct from both the server and CLI cwd.
+            guest_dir = root / 'guest'
+            guest_dir.mkdir()
+            qmp = Path('guest-qmp.sock')
+            if os.environ.get('DEVKIT_SHUTDOWN_ABSOLUTE_QMP') == '1':
+                qmp = guest_dir / qmp
             spice, vnc = port(), port()
             qemu = subprocess.Popen(['qemu-system-x86_64', '-machine', 'pc', '-accel', 'tcg', '-m', '32',
                 '-name', token, '-boot', 'a', '-display', 'none', '-serial', 'none', '-monitor', 'none',
                 '-drive', f'file={disk},format=raw,if=floppy,readonly=on',
-                '-qmp', f'unix:{root}/qmp,server=on,wait=off', '-spice', f'addr=127.0.0.1,port={spice},disable-ticketing=on',
-                '-vnc', f'127.0.0.1:{vnc-5900}'], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                '-qmp', f'unix:{qmp},server=on,wait=off', '-spice', f'addr=127.0.0.1,port={spice},disable-ticketing=on',
+                '-vnc', f'127.0.0.1:{vnc-5900}'], cwd=guest_dir, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
             password = uuid.uuid4().hex
             salt = os.urandom(16)
             enc = lambda b: base64.urlsafe_b64encode(b).decode().rstrip('=')
@@ -71,9 +77,11 @@ def main():
             fakebin.mkdir()
             # Only this test's exact container is visible/mutable. Housekeeping
             # cannot reach any real project, volume or container outside the fixture.
+            worktree_query = ['ps', '-a', '--filter', 'label=devkit.managed=true', '--format', '{{.Label "devkit.worktree"}}']
             (fakebin/'docker').write_text('#!/usr/bin/python3\nimport os,sys\na=sys.argv[1:]\n'
                 + f'cid={cid!r}\nreal={docker!r}\n'
-                + 'if a and a[0]=="ps": print(cid)\n'
+                + f'if a=={worktree_query!r}: sys.exit(0)\n'
+                + 'elif a and a[0]=="ps": print(cid)\n'
                 + 'elif a and a[0]=="inspect" and a[1:]==[cid]: os.execv(real,[real,*a])\n'
                 + 'elif a==["stop","--timeout","-1",cid]: os.execv(real,[real,*a])\n'
                 + 'else: sys.exit(0)\n')
@@ -104,7 +112,7 @@ def main():
             commands = {c['kind']:c['command'] for c in vm['connections']}
             assert commands['spice']==f'remote-viewer spice://127.0.0.1:{spice}'
             assert commands['vnc']==f'remote-viewer vnc://127.0.0.1:{vnc}'
-            assert str(root) not in json.dumps(vm), 'private path leaked'
+            assert str(root) not in json.dumps(vm) and 'guest-qmp.sock' not in json.dumps(vm), 'private path leaked'
             cr = request('/api/containers')['containers'][0]
             assert cr['id']==cid and cr['actions']==['stop'] and not cr['managed'], cr
             requests = [{'action':'vm-stop','vm':vm['control_id'],'confirm':vm['control_id']},
@@ -151,7 +159,7 @@ def main():
             history=[json.loads(line) for line in (root/'history.jsonl').read_text().splitlines()]
             for action in ['vm-stop','container-stop']:
                 assert any(e['action']==action and e['ok'] for e in history), history
-            print('PASS: dual VNC/SPICE, authenticated CLI-backed UI/API shutdown, real guest ACPI exit, exact container stop, retained disk/recipe/volume/data, inventory refresh and history')
+            print('PASS:', 'absolute' if qmp.is_absolute() else 'relative', 'QMP socket, dual VNC/SPICE, authenticated CLI-backed UI/API shutdown, real guest ACPI exit, exact container stop, retained disk/recipe/volume/data, inventory refresh and history')
         finally:
             for p in [server,qemu]:
                 if p and p.poll() is None: p.terminate()
