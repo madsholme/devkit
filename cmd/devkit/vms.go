@@ -562,7 +562,13 @@ func processVMs() ([]virtualMachine, []string) {
 		if f[0] == "T" || f[0] == "t" {
 			vm.State = "paused"
 		}
-		vm.cwd, _ = os.Readlink(filepath.Join(dir, "cwd"))
+		// An unknown working directory can hide a competing VM recipe.
+		// Keep the guest visible, but do not grant any lifecycle authority.
+		vm.cwd, err = os.Readlink(filepath.Join(dir, "cwd"))
+		if err != nil || !filepath.IsAbs(vm.cwd) || strings.HasSuffix(vm.cwd, " (deleted)") {
+			vm.cwd = ""
+			warnings = append(warnings, "A QEMU working directory is unavailable; project discovery may be incomplete.")
+		}
 		if vm.qmpRelative != "" {
 			if file, identity, err := pinRelativeQMP(vm.cwd, vm.qmpRelative); err == nil {
 				vm.qmp, vm.qmpIdentity = file.Name(), identity
@@ -571,9 +577,8 @@ func processVMs() ([]virtualMachine, []string) {
 		}
 		for j := range vm.disks {
 			if p := vm.disks[j].path; p != "" && !filepath.IsAbs(p) {
-				cwd, err := os.Readlink(filepath.Join(dir, "cwd"))
-				if err == nil {
-					vm.disks[j].path = filepath.Join(cwd, p)
+				if vm.cwd != "" {
+					vm.disks[j].path = filepath.Join(vm.cwd, p)
 				} else {
 					vm.disks[j].path = ""
 				}

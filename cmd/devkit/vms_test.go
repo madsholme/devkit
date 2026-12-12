@@ -119,6 +119,7 @@ func TestVMProcessScanAndDiskCapacity(t *testing.T) {
 	dir := filepath.Join(root, "123")
 	os.Mkdir(dir, 0700)
 	os.Symlink("/usr/bin/qemu-system-x86_64", filepath.Join(dir, "exe"))
+	os.Symlink(root, filepath.Join(dir, "cwd"))
 	os.WriteFile(filepath.Join(dir, "cmdline"), []byte("qemu-system-x86_64\x00-name\x00test\x00-nographic\x00"), 0600)
 	fields := make([]string, 22)
 	for i := range fields {
@@ -435,7 +436,8 @@ func qmpProcessFixture(t *testing.T, cwd string, endpoints ...string) virtualMac
 		t.Fatal(err)
 	}
 	rows, warnings := processVMs()
-	if len(rows) != 1 || len(warnings) != 0 || rows[0].start != 42 {
+	incomplete := cwd == "" || strings.HasSuffix(cwd, " (deleted)")
+	if len(rows) != 1 || (len(warnings) != 0) != incomplete || rows[0].start != 42 {
 		t.Fatalf("unexpected process inventory: %v, %v", rows, warnings)
 	}
 	return rows[0]
@@ -614,5 +616,19 @@ func TestQMPDeletedCwdSnapshot(t *testing.T) {
 	raw, err := json.Marshal(snap)
 	if err != nil || strings.Contains(string(raw), cwd) || strings.Contains(string(raw), "private.sock") {
 		t.Fatal("partial inventory leaked QMP metadata")
+	}
+}
+
+func TestVMCleanupMissingCwd(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("DEVKIT_CONFIG_DIR", t.TempDir())
+	cleanupTools(t)
+	qmpProcessFixture(t, "", "unix:relative.sock,server=on")
+	if _, err := vmCleanupCatalog(context.Background()); err == nil || !strings.Contains(err.Error(), "incomplete") {
+		t.Fatalf("cleanup ignored unavailable guest project root: %v", err)
+	}
+	snap := newVMInventory().snapshot(context.Background())
+	if len(snap.VMs) != 1 || len(snap.Warnings) == 0 || len(snap.VMs[0].Actions) != 0 {
+		t.Fatal("expected a visible guest without actions and an inventory warning")
 	}
 }
