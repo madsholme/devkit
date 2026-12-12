@@ -129,9 +129,19 @@ devkit secrets cleanup restore RESOURCE_ID
 devkit secrets cleanup purge RESOURCE_ID                # irreversible live deletion
 ```
 
-Repeat a previewed mutation with its `--confirm PREVIEW_ID`. Retirement starts the recovery window at confirmation, affects only owned keys, and never deletes Git/files. Project retirement cascades to descendants without shortening existing longer/indefinite retirement protection. A branch still used by a worktree cannot be retired. Restoring a scope preserves independently deleted keys and independently retired descendants.
+Review the affected resources and keys, then repeat the operation with `--confirm PREVIEW_ID`. A changed confirmation means the impact changed. Review the new preview before deciding again. Retirement starts the recovery window at confirmation and never changes Git or files.
 
-Settings changes apply to new retirements. Turning automation off retains existing deadlines without acting on them. Turning it on creates a barrier: `cleanup resume` previews overdue resources before an explicit confirmation permits catch-up. A `never` policy still blocks automatic purge. `secrets cleanup reconcile` resumes an interrupted, previously authorized operation. Backup copies may retain deleted values independently of cleanup policy.
+A project retirement covers its branches and worktrees. Each child keeps the latest of its own deadline, the project's deadline and any existing retirement protection. Indefinite protection wins. For example, with a one-hour project policy and `never` for worktrees, the worktree remains recoverable after the hour. Independently deleted keys also keep their own deadlines. Automatic purge must be due for every affected resource and key. Restoring a project leaves independently retired children and independently deleted keys alone.
+
+A checked-out branch blocks retirement and permanent deletion of that branch or its project. Devkit checks every affected branch against the registered Git worktrees, including linked checkouts. If membership is uncertain, repair or verify Git registration before retrying. These checks also apply when maintenance or a recovery operation resumes.
+
+Settings changes apply to new retirements. Turning automation off preserves existing deadlines. Turning it on holds overdue resources and keys until you review and confirm `devkit secrets cleanup resume`. A current `never` still vetoes automatic purge, including for previously finite deadlines.
+
+### Interrupted and legacy cleanup
+
+Use `devkit secrets cleanup status --json` to inspect retired resources and `management.holds`. An older registry or restored backup may record only the project's policy for a child. Devkit holds that ambiguous cascade for manual review. Restore the original retirement owner to recover available entries, or review and explicitly confirm permanent deletion. Do not edit the registry or roll back to an older cleanup binary to clear a hold.
+
+An interrupted operation keeps its place in the journal. Eligible automatic purges can resume after the checks pass. An unknown or manual purge origin requires a new decision. Use `devkit secrets cleanup reconcile` as the host operator. For a pending purge, this previews the remaining target and keys. Confirm only if permanent deletion is intended, even when automatic cleanup is off or retention would otherwise protect them. Other interrupted operations resume their authorized work. Reconciliation cannot recover versions already purged. Backup copies may retain deleted values independently of cleanup policy.
 
 ## Integration credentials and existing-host import
 

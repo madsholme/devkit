@@ -309,6 +309,21 @@ func TestVaultRuntimeBindRestartAndSnapshot(t *testing.T) {
 	if restored := runSecret(secretRequest{Operation: "get", Scope: "worktree", Key: "TEMP_PASSWORD", Reveal: true}); restored.Value != "temporary-v2" {
 		t.Fatal("Restoration lost latest version")
 	}
+	repo.git("switch", "--detach")
+	cascade := cleanupConfig{Automatic: true, Project: "1h", Worktree: "never", Branch: "7d"}
+	confirmed(secretRequest{Operation: "cleanup-config", Cleanup: &cascade})
+	confirmed(secretRequest{Operation: "cleanup-retire", Resource: saved.Context.Project})
+	if err := runSecretCleanup(ctx, time.Now().Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if versions, err := keyVersions(ctx, backend, temporaryPath); err != nil || len(versions) != 2 {
+		t.Fatal("Project expiry lost protected worktree versions")
+	}
+	confirmed(secretRequest{Operation: "cleanup-restore", Resource: saved.Context.Project})
+	if restored := runSecret(secretRequest{Operation: "get", Scope: "worktree", Key: "TEMP_PASSWORD", Reveal: true}); restored.Value != "temporary-v2" {
+		t.Fatal("Project restore lost protected worktree key")
+	}
+	repo.git("switch", "main")
 	policy := defaultCleanupConfig()
 	policy.Automatic = false
 	confirmed(secretRequest{Operation: "cleanup-config", Cleanup: &policy})

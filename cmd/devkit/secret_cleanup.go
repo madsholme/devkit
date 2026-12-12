@@ -90,7 +90,9 @@ func retentionDeadline(c cleanupConfig, kind string, now time.Time) (*time.Time,
 	return &at, nil
 }
 func cleanupDue(c cleanupConfig, r secretResource, now time.Time) bool {
-	return c.Automatic && r.State == "retired" && r.Deadline != nil && retentionValue(c, firstOf(r.RetentionKind, r.Kind)) != "never" && !now.Before(*r.Deadline) && (c.ResumeAfter.IsZero() || r.Deadline.After(c.ResumeAfter))
+	return c.Automatic && r.State == "retired" && r.Deadline != nil &&
+		retentionValue(c, r.Kind) != "never" && retentionValue(c, firstOf(r.RetentionKind, r.Kind)) != "never" &&
+		!now.Before(*r.Deadline) && (c.ResumeAfter.IsZero() || r.Deadline.After(c.ResumeAfter))
 }
 func extendRetirement(r *secretResource, deadline *time.Time) {
 	if r.State == "retired" {
@@ -102,4 +104,101 @@ func extendRetirement(r *secretResource, deadline *time.Time) {
 		}
 	}
 	r.Deadline = deadline
+}
+
+// A cascade is a new retirement only for active resources. A previously
+// retired child keeps its own restore owner and retirement date.
+func retirementPlan(r *secretRegistry, id string, cfg cleanupConfig, now time.Time) ([]secretResource, error) {
+	root := r.Resources[id]
+	if root == nil || root.State != "active" {
+		return nil, fail("Resource is already retired or unavailable")
+	}
+	affected := affectedSecretResources(r, id)
+	if err := checkActiveBranchReferences(r, affected...); err != nil {
+		return nil, err
+	}
+	parent, err := retentionDeadline(cfg, root.Kind, now)
+	if err != nil {
+		return nil, err
+	}
+	plan := make([]secretResource, 0, len(affected))
+	for _, v := range affected {
+		item := *v
+		own, err := retentionDeadline(cfg, item.Kind, now)
+		if err != nil {
+			return nil, err
+		}
+		if parent == nil || own != nil && parent.After(*own) {
+			own = parent
+		}
+		extendRetirement(&item, own)
+		if item.State == "active" {
+			item.RetiredBy = id
+			item.RetentionKind = item.Kind
+			item.RetiredAt = &now
+			item.State = "retiring"
+		} else if item.State != "retired" {
+			return nil, fail("Cannot retire a resource during an interrupted operation")
+		}
+		plan = append(plan, item)
+	}
+	return plan, nil
+}
+
+// Older cascades saved only the parent's retention kind. Their original
+// child protection cannot be inferred from the current host policy.
+func legacyRetirement(v *secretResource) bool {
+	return v.Kind != "project" && v.State == "retired" &&
+		(v.RetentionKind != v.Kind || v.RetiredBy != v.ID && v.RetiredBy != v.Project)
+}
+
+func validatePurge(r *secretRegistry, id string, cfg cleanupConfig, now time.Time, automatic bool) error {
+	v := r.Resources[id]
+	if v == nil || v.State == "destroyed" {
+		return fail("Purge target unavailable")
+	}
+	affected := affectedSecretResources(r, id)
+	if automatic {
+		ids := make(map[string]bool, len(affected))
+		for _, item := range affected {
+			if legacyRetirement(item) {
+				return fail("Legacy cascade retention is uncertain; review before manual purge")
+			}
+			if !cleanupDue(cfg, *item, now) {
+				return fail("Resource protected by cleanup policy or deadline")
+			}
+			if item.Kind != "project" {
+				parent := r.Resources[item.Project]
+				if parent == nil || parent.Kind != "project" {
+					return fail("Project registration missing")
+				}
+				if (parent.State != "active" || item.RetiredBy == parent.ID) && !cleanupDue(cfg, *parent, now) {
+					return fail("Project retention still protects this resource")
+				}
+			}
+			ids[item.ID] = true
+		}
+		for _, key := range r.Keys {
+			if ids[key.Resource] && !keyPurgeDue(cfg, r.Resources[key.Resource], key, now) {
+				return fail("A key is still protected by cleanup policy or deadline")
+			}
+		}
+	}
+	return checkActiveBranchReferences(r, affected...)
+}
+
+func keyPurgeDue(cfg cleanupConfig, v *secretResource, key *secretKey, now time.Time) bool {
+	return key.Deleted && cleanupDue(cfg, secretResource{Kind: v.Kind, State: "retired", Deadline: key.Deadline}, now)
+}
+
+func validateKeyPurge(r *secretRegistry, op *secretOperation, cfg cleanupConfig, now time.Time, automatic bool) error {
+	v := r.Resources[op.Resource]
+	k := r.Keys[secretKeyID(op.Resource, op.Key)]
+	if v == nil || v.State != "active" || k == nil || !k.Deleted || k.DeletedBy != "" {
+		return fail("Pending key purge lost its ownership or deletion metadata")
+	}
+	if automatic && !keyPurgeDue(cfg, v, k, now) {
+		return fail("Key protected by cleanup policy or deadline")
+	}
+	return checkActiveBranchReferences(r, v)
 }

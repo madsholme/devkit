@@ -290,3 +290,57 @@ func TestSecretAPIBranchCleanupAfterGitSwitch(t *testing.T) {
 		}
 	}
 }
+
+func TestSecretAPIProjectCleanupActiveBranch(t *testing.T) {
+	secretFixture(t)
+	repo := newGitRepo(t)
+	run := cleanupTestRun(t, repo.root)
+	run(secretRequest{Operation: "register"})
+	run(secretRequest{Operation: "set", Scope: "branch", Key: "KEY", Value: "original"})
+	_, token, err := createSecretToken(repo.root, "cleanup", "project", []string{"cleanup"}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo.git("switch", "--detach")
+	q := secretRequest{Operation: "cleanup-retire"}
+	code, out := secretAPICall(t, token, q)
+	if code != 200 || out.Confirmation == "" {
+		t.Fatal("missing project preview")
+	}
+	q.Confirm = out.Confirmation
+	before := cleanupTestRegistry(t)
+	repo.git("switch", "main")
+	if code, _ = secretAPICall(t, token, q); code != 400 {
+		t.Fatal("retired an active descendant")
+	}
+	if cleanupTestRegistry(t).Generation != before.Generation || run(secretRequest{Operation: "get", Key: "KEY", Reveal: true}).Value != "original" {
+		t.Fatal("refusal changed registry or KV")
+	}
+}
+
+func TestSecretCleanupStaleConfirmation(t *testing.T) {
+	secretFixture(t)
+	repo := newGitRepo(t)
+	run := cleanupTestRun(t, repo.root)
+	ids := run(secretRequest{Operation: "register"}).Context
+	_, token, err := createSecretToken(repo.root, "cleanup", "worktree", []string{"cleanup"}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := secretRequest{Operation: "cleanup-retire"}
+	code, preview := secretAPICall(t, token, q)
+	if code != 200 || preview.Confirmation == "" || len(preview.Records) != 0 {
+		t.Fatal("missing clean preview")
+	}
+	run(secretRequest{Operation: "set", Scope: "worktree", Key: "LATER", Value: "added"})
+	q.Confirm = preview.Confirmation
+	before := cleanupTestRegistry(t)
+	code, revised := secretAPICall(t, token, q)
+	if code != 200 || revised.Confirmation == "" || revised.Confirmation == q.Confirm || len(revised.Records) != 1 || revised.Records[0].Name != "LATER" {
+		t.Fatal("stale confirmation did not update impact")
+	}
+	after := cleanupTestRegistry(t)
+	if after.Generation != before.Generation || after.Resources[ids.Worktree].State != "active" || run(secretRequest{Operation: "get", Key: "LATER", Reveal: true}).Value != "added" {
+		t.Fatal("stale confirmation mutated target")
+	}
+}

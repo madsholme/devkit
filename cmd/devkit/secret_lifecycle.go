@@ -91,25 +91,99 @@ func affectedSecretResources(r *secretRegistry, id string) []*secretResource {
 	sort.Slice(resources, func(i, j int) bool { return resources[i].ID < resources[j].ID })
 	return resources
 }
-func checkActiveBranchReferences(r *secretRegistry, v *secretResource) error {
-	if v.Kind != "branch" {
+
+// A project cascade needs one complete, unfiltered Git inventory. Even a
+// missing or prunable checkout may still have a registered branch.
+func checkActiveBranchReferences(r *secretRegistry, affected ...*secretResource) error {
+	var project string
+	branches := map[string]bool{}
+	for _, v := range affected {
+		if v.Kind != "branch" {
+			continue
+		}
+		if v.Name == "" || v.Project == "" || project != "" && project != v.Project {
+			return fail("Invalid branch registration")
+		}
+		project = v.Project
+		branches[v.Name] = true
+	}
+	if len(branches) == 0 {
 		return nil
 	}
-	p := r.Resources[v.Project]
-	if p == nil {
+	p := r.Resources[project]
+	if p == nil || p.Kind != "project" || p.State == "destroyed" {
 		return fail("Project registration missing")
 	}
-	trees, e := worktreesOf(p.Path)
-	if e != nil {
-		return fail("Cannot verify active branch references")
+	c, err := inspectSecretCheckout(p.Path)
+	if err != nil || c.ProjectAnchor != p.Anchor || c.Root != p.Path {
+		return fail("Cannot verify registered project checkout")
 	}
-	for _, tree := range trees {
-		if tree.Branch == v.Name {
+	inventory, err := gcEvidence(c.Root, c.Common)
+	if err != nil || !inventory.complete {
+		return fail("Cannot verify all active branch references")
+	}
+	for _, tree := range inventory.records {
+		// Git may qualify a short branch name when it collides with a tag.
+		if tree.Branch != "" && (branches[tree.Branch] || branches["heads/"+tree.Branch] || branches["refs/heads/"+tree.Branch]) {
 			return fail("An existing worktree still uses this branch; switch/remove it using Git first")
 		}
 	}
 	return nil
 }
+func cleanupRecords(r *secretRegistry, affected []*secretResource, key string) []secretRecord {
+	ids := map[string]bool{}
+	for _, item := range affected {
+		ids[item.ID] = true
+	}
+	records := []secretRecord{}
+	for _, k := range r.Keys {
+		if ids[k.Resource] && (key == "" || k.Name == key) {
+			records = append(records, secretRecord{secretEntryMeta: k.secretEntryMeta, Name: k.Name, Resource: k.Resource, Scope: r.Resources[k.Resource].Kind, Version: k.Version, Deleted: k.Deleted, Deadline: k.Deadline})
+		}
+	}
+	return records
+}
+
+func pendingCleanupGuard(r *secretRegistry, cfg cleanupConfig, now time.Time, automatic bool) error {
+	op := r.Pending
+	switch op.Kind {
+	case "cleanup-retire":
+		return checkActiveBranchReferences(r, affectedSecretResources(r, op.Resource)...)
+	case "cleanup-purge", "purge-key":
+		if automatic && op.Origin != "automatic" {
+			return fail("Manual or unknown purge origin requires explicit confirmation")
+		}
+		if op.Kind == "purge-key" {
+			return validateKeyPurge(r, op, cfg, now, automatic)
+		}
+		return validatePurge(r, op.Resource, cfg, now, automatic)
+	}
+	return nil
+}
+
+// Only the operator route may explicitly authorize finishing a held purge.
+// Bind the fresh decision to the exact remaining journal, registry and policy.
+func confirmPendingPurge(ctx context.Context, c *vaultClient, r *secretRegistry, q secretRequest, out secretResponse) (secretResponse, error) {
+	op := r.Pending
+	if err := pendingCleanupGuard(r, *out.Cleanup, secretsNow(), false); err != nil {
+		return out, err
+	}
+	out.Resources = affectedSecretResources(r, op.Resource)
+	if op.Kind == "purge-key" {
+		out.Resources = []*secretResource{r.Resources[op.Resource]}
+	}
+	out.Records = cleanupRecords(r, out.Resources, op.Key)
+	out.Confirmation = fmt.Sprintf("cleanup-reconcile:%s:%d:%s", op.ID, r.Generation, cleanupConfigDigest(*out.Cleanup))
+	if q.Confirm != out.Confirmation {
+		out.Message = "Confirm permanent manual purge of the remaining entries, even if automatic cleanup is paused or retention has not expired"
+		return out, nil
+	}
+	if err := secretAudit("confirm-pending-purge", op.Resource, op.Key); err != nil {
+		return out, err
+	}
+	return out, reconcileSecretDeletion(ctx, c, r)
+}
+
 func executeCleanup(ctx context.Context, r *secretRegistry, q secretRequest) (secretResponse, error) {
 	out := secretResponse{Records: []secretRecord{}}
 	cfg, e := loadCleanupConfig()
@@ -176,12 +250,45 @@ func executeCleanup(ctx context.Context, r *secretRegistry, q secretRequest) (se
 		if e != nil {
 			return out, e
 		}
+		if r.Pending.Kind == "cleanup-purge" || r.Pending.Kind == "purge-key" {
+			return confirmPendingPurge(ctx, c, r, q, out)
+		}
 		return out, reconcileSecretWrite(ctx, c, r)
 	case "cleanup-status":
+		holds := map[string]string{}
+		now := secretsNow()
 		for _, v := range r.Resources {
 			if v.State != "active" {
 				out.Resources = append(out.Resources, v)
 			}
+			if legacyRetirement(v) {
+				out.Message = "Legacy cascade retention is uncertain. Restore or review a manual purge."
+				holds[v.ID] = out.Message
+			} else if cleanupDue(cfg, *v, now) {
+				if err := validatePurge(r, v.ID, cfg, now, true); err != nil {
+					holds[v.ID] = err.Error()
+				}
+			}
+		}
+		for _, k := range r.Keys {
+			v := r.Resources[k.Resource]
+			if v == nil || v.State != "active" || !keyPurgeDue(cfg, v, k, now) {
+				continue
+			}
+			op := &secretOperation{Kind: "purge-key", Resource: v.ID, Key: k.Name}
+			if err := validateKeyPurge(r, op, cfg, now, true); err != nil {
+				holds[v.ID] = err.Error()
+			}
+		}
+		if op := r.Pending; op != nil {
+			out.Message = "Interrupted operation. Review with secrets cleanup reconcile."
+			if err := pendingCleanupGuard(r, cfg, now, true); err != nil {
+				out.Message = err.Error() + ". " + out.Message
+			}
+			holds[op.Resource] = out.Message
+		}
+		if len(holds) != 0 {
+			out.Management = map[string]any{"holds": holds}
 		}
 		return out, nil
 	}
@@ -194,15 +301,7 @@ func executeCleanup(ctx context.Context, r *secretRegistry, q secretRequest) (se
 	}
 	affected := affectedSecretResources(r, v.ID)
 	out.Resources = affected
-	ids := map[string]bool{}
-	for _, item := range affected {
-		ids[item.ID] = true
-	}
-	for _, k := range r.Keys {
-		if ids[k.Resource] {
-			out.Records = append(out.Records, secretRecord{secretEntryMeta: k.secretEntryMeta, Name: k.Name, Resource: k.Resource, Scope: r.Resources[k.Resource].Kind, Version: k.Version, Deleted: k.Deleted, Deadline: k.Deadline})
-		}
-	}
+	out.Records = cleanupRecords(r, affected, "")
 	op := q.Operation
 	out.Confirmation = fmt.Sprintf("%s:%s:%d:%s", op, v.ID, r.Generation, cleanupConfigDigest(cfg))
 	if op == "cleanup-preview" {
@@ -212,59 +311,35 @@ func executeCleanup(ctx context.Context, r *secretRegistry, q secretRequest) (se
 	if op != "cleanup-retire" && op != "cleanup-restore" && op != "cleanup-purge" {
 		return out, fail("Unknown cleanup operation")
 	}
+	var plan []secretResource
 	if op == "cleanup-retire" {
-		if v.State != "active" {
-			return out, fail("Resource is already retired")
-		}
-		if e = checkActiveBranchReferences(r, v); e != nil {
+		plan, e = retirementPlan(r, v.ID, cfg, secretsNow().UTC())
+		if e != nil {
 			return out, e
 		}
-	}
-	if op == "cleanup-retire" && q.Confirm != out.Confirmation {
-		deadline, err := retentionDeadline(cfg, v.Kind, secretsNow())
-		if err != nil {
-			return out, err
+		if q.Confirm != out.Confirmation {
+			out.Resources = nil
+			for i := range plan {
+				out.Resources = append(out.Resources, &plan[i])
+			}
 		}
-		out.Resources = nil
-		for _, item := range affected {
-			copy := *item
-			extendRetirement(&copy, deadline)
-			out.Resources = append(out.Resources, &copy)
+	}
+	if op == "cleanup-purge" {
+		if e = validatePurge(r, v.ID, cfg, secretsNow(), false); e != nil {
+			return out, e
 		}
 	}
 	if q.Confirm != out.Confirmation {
 		out.Message = "Confirm owned secret " + op + "; no source or Git files change"
 		return out, nil
 	}
-	if op == "cleanup-purge" {
-		for _, item := range affected {
-			if item.Kind == "branch" {
-				if e = checkActiveBranchReferences(r, item); e != nil {
-					return out, e
-				}
-			}
-		}
-	}
 	if e = secretAudit(op, v.ID, ""); e != nil {
 		return out, e
 	}
-	if op == "cleanup-retire" {
-		deadline, e := retentionDeadline(cfg, v.Kind, secretsNow())
-		if e != nil {
-			return out, e
-		}
-		now := secretsNow().UTC()
-		for _, item := range affected {
-			extendRetirement(item, deadline)
-			if item.State == "active" {
-				item.RetiredBy = v.ID
-			}
-			item.State = "retiring"
-			item.RetiredAt = &now
-			item.RetentionKind = v.Kind
-		}
+	for _, item := range plan {
+		*r.Resources[item.ID] = item
 	}
-	r.Pending = &secretOperation{ID: secretID(), Kind: op, Resource: v.ID}
+	r.Pending = &secretOperation{ID: secretID(), Kind: op, Resource: v.ID, Origin: "manual"}
 	if e = saveSecretRegistry(r); e != nil {
 		return out, e
 	}
@@ -354,6 +429,11 @@ func reconcileSecretDeletion(ctx context.Context, c *vaultClient, r *secretRegis
 				return e
 			}
 			delete(r.Keys, secretKeyID(k.Resource, k.Name))
+			if op.Kind == "purge-key" {
+				// Finalize the one-key journal in the same registry write.
+				r.Pending = nil
+				return saveSecretRegistry(r)
+			}
 		default:
 			return fail("Unknown pending cleanup operation")
 		}

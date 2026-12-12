@@ -135,6 +135,9 @@ func executeSecret(ctx context.Context, q secretRequest) (secretResponse, error)
 	if e != nil {
 		return out, e
 	}
+	if r.Pending != nil && (q.Operation == "register" || q.Operation == "bind") {
+		return out, fail("Reconcile interrupted operations before changing registrations")
+	}
 	if q.Operation == "register" {
 		out.Context, e = registerSecretContext(&r, c)
 		if e != nil {
@@ -383,6 +386,12 @@ func reconcileSecretWrite(ctx context.Context, c *vaultClient, r *secretRegistry
 		return nil
 	}
 	if op.Kind != "write" {
+		if op.Kind == "cleanup-purge" || op.Kind == "purge-key" {
+			return fail("Review the pending purge with secrets cleanup reconcile")
+		}
+		if err := pendingCleanupGuard(r, cleanupConfig{}, secretsNow(), false); err != nil {
+			return err
+		}
 		return reconcileSecretDeletion(ctx, c, r)
 	}
 	path, e := resourceKVPath(r.Resources[op.Resource], op.Key)

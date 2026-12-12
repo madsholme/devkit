@@ -74,7 +74,11 @@ Delete/restore and scope cleanup are two-step operations:
 {"operation":"delete","key":"APP_PASSWORD","confirm":"COPY_THE_RETURNED_CONFIRMATION"}
 ```
 
-Inspect the first response before sending its exact confirmation. The same pattern applies to `restore`, `cleanup-retire`, `cleanup-restore`, and `cleanup-purge`. A separate `cleanup-preview` can inspect the bound resource, but its confirmation does not authorize a different operation. Confirmations include current registry/config state and become stale when relevant state changes. Purge permanently destroys the selected secrets. Inherited parent entries are not deleted by a child's delete/cleanup. The host's configured retention, `never`, automatic-off and overdue-resume barrier remain authoritative; API writes do not enable automatic cleanup.
+Inspect the first response before sending its exact confirmation. The same pattern applies to `restore`, `cleanup-retire`, `cleanup-restore` and `cleanup-purge`. A separate `cleanup-preview` can inspect the bound resource, but its confirmation does not authorize a different operation.
+
+**A 200 response can still be a preview.** A nonempty `confirmation` that differs from the submitted token requires a fresh decision. Show the revised resources, keys and deadlines, clear any prior success message and wait for approval. Never resubmit the new token automatically. On successful application the server may echo the submitted token or omit it.
+
+Project cleanup includes descendants. Each child keeps its own retention protection and any longer or indefinite project protection. A checked-out descendant branch or incomplete Git evidence blocks retirement and purge, including at confirmation. Child cleanup leaves inherited entries alone. A confirmed purge permanently destroys the selected secrets. API operations cannot enable automatic cleanup, release overdue holds or reconcile an interrupted purge. See [retention and recovery](secrets.md#cleanup-is-configurable).
 
 HTTP status: 200 for success/preview, 400 for malformed requests, validation/CAS/context/lifecycle conflicts or a busy state lock, 401 for invalid/expired/revoked credentials, 403 for permission/context or transport restrictions, 405 for a non-POST request, and 503 when OpenBao is sealed/unavailable. Authorization is rechecked for every operation. Review state before retrying mutations; do not blindly repeat a possibly completed write after a network failure.
 

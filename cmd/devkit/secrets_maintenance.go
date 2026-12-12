@@ -32,25 +32,10 @@ func runSecretCleanup(ctx context.Context, now time.Time) error {
 		if r.Pending.Kind == "write" {
 			return fail("Interrupted write needs explicit reconciliation")
 		}
-		if r.Pending.Kind == "cleanup-purge" {
-			v := r.Resources[r.Pending.Resource]
-			if v == nil || !cleanupDue(cfg, *v, now) {
-				return nil
-			}
-		}
-		if r.Pending.Kind == "purge-key" {
-			key := r.Keys[secretKeyID(r.Pending.Resource, r.Pending.Key)]
-			resource := r.Resources[r.Pending.Resource]
-			if key == nil || resource == nil {
-				return fail("Pending key purge lost its metadata")
-			}
-			candidate := *resource
-			candidate.State = "retired"
-			candidate.RetentionKind = ""
-			candidate.Deadline = key.Deadline
-			if !cleanupDue(cfg, candidate, now) {
-				return nil
-			}
+		if err := pendingCleanupGuard(&r, cfg, now, true); err != nil {
+			// A pending operation owns the journal until it can safely
+			// finish. cleanup status explains the hold.
+			return nil
 		}
 		return reconcileSecretDeletion(ctx, c, &r)
 	}
@@ -64,26 +49,13 @@ func runSecretCleanup(ctx context.Context, now time.Time) error {
 		if !cleanupDue(cfg, *v, now) {
 			continue
 		}
-		affected := affectedSecretResources(&r, id)
-		allowed := true
-		for _, child := range affected {
-			if !cleanupDue(cfg, *child, now) {
-				allowed = false
-				break
-			}
-		}
-		if !allowed {
+		if validatePurge(&r, id, cfg, now, true) != nil {
 			continue
-		}
-		if v.Kind == "branch" {
-			if e = checkActiveBranchReferences(&r, v); e != nil {
-				return e
-			}
 		}
 		if e = secretAudit("automatic-purge", id, ""); e != nil {
 			return e
 		}
-		r.Pending = &secretOperation{ID: secretID(), Kind: "cleanup-purge", Resource: id}
+		r.Pending = &secretOperation{ID: secretID(), Kind: "cleanup-purge", Resource: id, Origin: "automatic"}
 		if e = saveSecretRegistry(&r); e != nil {
 			return e
 		}
@@ -96,17 +68,15 @@ func runSecretCleanup(ctx context.Context, now time.Time) error {
 		if v == nil || !key.Deleted || v.State != "active" {
 			continue
 		}
-		candidate := *v
-		candidate.State = "retired"
-		candidate.RetentionKind = ""
-		candidate.Deadline = key.Deadline
-		if !cleanupDue(cfg, candidate, now) {
+		op := &secretOperation{Kind: "purge-key", Resource: v.ID, Key: key.Name, Origin: "automatic"}
+		if validateKeyPurge(&r, op, cfg, now, true) != nil {
 			continue
 		}
 		if e = secretAudit("automatic-key-purge", v.ID, key.Name); e != nil {
 			return e
 		}
-		r.Pending = &secretOperation{ID: secretID(), Kind: "purge-key", Resource: v.ID, Key: key.Name}
+		op.ID = secretID()
+		r.Pending = op
 		if e = saveSecretRegistry(&r); e != nil {
 			return e
 		}

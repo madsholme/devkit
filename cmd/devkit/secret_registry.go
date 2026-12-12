@@ -37,6 +37,7 @@ type secretKey struct {
 	Versions  []int      `json:"versions,omitempty"`
 }
 type secretOperation struct {
+	Origin   string `json:"origin,omitempty"`
 	ID       string `json:"id"`
 	Kind     string `json:"kind"`
 	Resource string `json:"resource"`
