@@ -1,6 +1,6 @@
 # Live preview rebuild storage implementation plan v1
 
-> Use Superpowers `executing-plans` as a single agent. Resume at the first open checkbox.
+> Use Superpowers `executing-plans` as a single agent. All three tasks are complete.
 
 **Goal** — An unchanged live preview yields a dry-run plan immediately after creation. Actual storage drift blocks it with a redacted explanation.
 
@@ -10,7 +10,7 @@
 
 **Spec** — The December 12 bug handoff, [rebuild contract](../previews.md#inspect-and-rebuild-a-live-preview), [agent operations v1](2026-11-16-agent-operations-v1.md#data-preserving-live-preview-rebuild) and [ADR 18](../adr/0018-agent-operation-reports.md).
 
-**Status** — Tasks 1 and 2 shipped together in `fb8d141302b0149f87623ad10061b351da00c47a` on `fork/main`. Resume at Task 3. This workstation lacks the owning checkout's local recipe and saved preview. [Task record](2026-12-12-rebuild-storage-v1.md.tasks.json).
+**Status** — Tasks 1 and 2 shipped together in `fb8d141302b0149f87623ad10061b351da00c47a` on `fork/main`. Task 3 passed on the affected host with the separate candidate built from `6d67bad`. [Task record](2026-12-12-rebuild-storage-v1.md.tasks.json).
 
 ## Global constraints
 
@@ -64,15 +64,17 @@ DEVKIT_RUNTIME_TEST=1 DEVKIT_REBUILD_PREFLIGHT=1 python3 tests/runtime_acceptanc
 
 ### Task 3 — Verify the affected preview read-only
 
+**Result** — The installed `d163dee` reproduced the original `rebuild.runtime` refusal on December 12. The same checkout, local recipe and saved commit matched the handoff. The `6d67bad` candidate returned exit 0, `complete=true`, `rebuild.plan=ok`, `phase=planned`, `runtime=running` and both apply and recovery false. All nine services stayed healthy. Container IDs, start times, mounts, tmpfs, volume options, saved configuration and recovery state matched before and after. The existing registered-stack and missing-review warnings were unchanged. No preview rebuild, recovery or recreation ran.
+
 **Goal:** Determine whether the original nine-service preview can plan with the corrected CLI and remains unchanged.
 
 **Files:** Read the owning checkout's ignored recipe and saved Compose metadata in place. Record only the outcome, revision and redacted differences in this plan and its task record.
 
 **Acceptance Criteria:**
-- [ ] Use a separate verified Linux binary built from `fb8d141` or a verified descendant. Set `CLI` to its absolute path and `PREVIEW` to the exact ID from the handoff. Keep the existing installation and host state directories. Run from the owning checkout on the affected host. A fresh clone lacks the local recipe.
-- [ ] Check the versions, branch, saved commit, source HEAD, recipe selection and nine healthy services against the handoff. If they differ, record the changed baseline before interpreting results.
-- [ ] Before and after the dry run, compare the selected service IDs and health. Privately compare Docker start times, mounts sorted by destination, volume options and tmpfs for those IDs, plus the saved Compose file digest and operation record presence and digest. Compare locally and retain only equality results. Never print raw inspection data.
-- [ ] Require exit 0, `complete=true`, `rebuild.plan=ok`, `phase=planned`, `runtime=running`, `apply=false`, `recover=false` and unchanged evidence. Repeat the health and context checks even on failure.
+- [x] Use a separate verified Linux binary built from `fb8d141` or a verified descendant. Set `CLI` to its absolute path and `PREVIEW` to the exact ID from the handoff. Keep the existing installation and host state directories. Run from the owning checkout on the affected host. A fresh clone lacks the local recipe.
+- [x] Check the versions, branch, saved commit, source HEAD, recipe selection and nine healthy services against the handoff. If they differ, record the changed baseline before interpreting results.
+- [x] Before and after the dry run, compare the selected service IDs and health. Privately compare Docker start times, mounts sorted by destination, volume options and tmpfs for those IDs, plus the saved Compose file digest and operation record presence and digest. Compare locally and retain only equality results. Never print raw inspection data.
+- [x] Require exit 0, `complete=true`, `rebuild.plan=ok`, `phase=planned`, `runtime=running`, `apply=false`, `recover=false` and unchanged evidence. Repeat the health and context checks even on failure.
 
 **Verify:** Run these commands in Bash with pipeline status checking. Require complete evidence for the selected preview. Capture the private before snapshot after the service check and the after snapshot immediately after the dry run.
 
