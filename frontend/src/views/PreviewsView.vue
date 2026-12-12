@@ -4,12 +4,11 @@ import { useRouter } from 'vue-router'
 import {
   ChevronRight,
   Container as ContainerIcon,
-  Search,
   MoreHorizontal,
 } from 'lucide-vue-next'
 import { Badge } from '@madsholme/ui/badge'
 import { Button } from '@madsholme/ui/button'
-import { Input } from '@madsholme/ui/input'
+import InventoryToolbar from '../components/InventoryToolbar.vue'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -30,9 +29,11 @@ import ProjectSecrets from '../components/ProjectSecrets.vue'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@madsholme/ui/dialog'
 const expanded = reactive(new Set<string>())
 const router = useRouter()
+const sharing = ref('')
 const rows = computed(() =>
   (state.overview?.previews || []).filter(
     (p) =>
+      (!sharing.value || Boolean(p.share) === (sharing.value === 'shared')) &&
       (!filters.mode || p.mode === filters.mode) &&
       (!filters.status || up(p.status) === (filters.status === 'up')) &&
       wordsMatch(filters.previews, [
@@ -94,6 +95,13 @@ function timeLeft(expires: string) {
   const hours = Math.max(0, (Date.parse(expires) - Date.now()) / 3600000)
   return hours < 1 ? `${Math.round(hours * 60)}m left` : `${Math.round(hours)}h left`
 }
+const filtered = computed(() => Boolean(filters.previews || sharing.value || filters.mode || filters.status))
+function resetFilters() {
+  filters.previews = ''
+  sharing.value = ''
+  filters.mode = ''
+  filters.status = ''
+}
 </script>
 <template>
   <div v-if="orphans.length" class="notice">
@@ -114,17 +122,15 @@ function timeLeft(expires: string) {
     </div>
   </div>
   <div class="workspace-surface previews-inventory" data-inventory>
-    <div class="workspace-toolbar">
-      <div class="search-field">
-        <Search :size="16" /><Input
-          class="pl-9"
-          id="preview-search"
-          v-model="filters.previews"
-          aria-label="Filter previews"
-          placeholder="Filter name, project, branch or commit…"
-          @keydown.esc="filters.previews = ''"
-        />
-      </div>
+    <InventoryToolbar
+      v-model="filters.previews"
+      resource="preview"
+      placeholder="Find a preview or branch…"
+      :shown="rows.length"
+      :total="state.overview?.previews.length"
+      :filtered="filtered"
+      @reset="resetFilters"
+    >
       <FilterSelect
         v-model="filters.mode"
         label="Preview mode"
@@ -142,7 +148,16 @@ function timeLeft(expires: string) {
           { value: 'down', label: 'Not running' },
         ]"
       />
-    </div>
+      <FilterSelect
+        v-model="sharing"
+        label="Preview sharing"
+        :options="[
+          { value: '', label: 'Any sharing' },
+          { value: 'shared', label: 'Public share' },
+          { value: 'private', label: 'No share' },
+        ]"
+      />
+    </InventoryToolbar>
     <p v-if="!state.session.signed_in" class="note px-4 pb-2">{{ diagnosticHint }}</p>
     <Table class="preview-table"
       ><TableHeader
@@ -179,7 +194,7 @@ function timeLeft(expires: string) {
               <p class="path table-path">{{ home(preview.worktree) }}</p>
               <div v-for="address in previewAddresses(preview)" :key="address.label"
                 class="flex min-w-0 items-center gap-1 text-xs">
-                <span class="text-muted-foreground">{{ address.label }}</span>
+                <span class="text-muted-foreground shrink-0">{{ address.label }}</span>
                 <a :href="safeURL(address.url)" target="_blank" rel="noopener"
                   class="text-link whitespace-normal [overflow-wrap:anywhere]"
                   :aria-label="`Open ${address.label.toLowerCase()} URL ${address.url}`">{{ address.url }}</a>
@@ -381,10 +396,10 @@ function timeLeft(expires: string) {
     >
     <div v-if="!rows.length" class="empty-state">
       <ContainerIcon :size="28" />
-      <h2>{{ state.overview ? 'No previews found' : 'Loading previews…' }}</h2>
-      <p>
+      <h2>{{ state.overview ? 'No previews found' : state.errors.overview ? 'Previews unavailable' : 'Loading previews…' }}</h2>
+      <p v-if="state.overview">
         {{
-          filters.previews || filters.mode || filters.status
+          filtered
             ? 'Try changing the filters.'
             : 'Run devkit live in a worktree to start a preview.'
         }}
@@ -453,18 +468,6 @@ function timeLeft(expires: string) {
 
 /* Desktop keeps the shared inventory table. Phones use the same controls in stacked rows. */
 @media (max-width: 767px) {
-  .previews-inventory .workspace-toolbar {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .previews-inventory .search-field {
-    grid-column: 1 / -1;
-    min-width: 0;
-  }
-  .previews-inventory :deep(.filter-select) {
-    width: 100%;
-    min-width: 0;
-  }
   .previews-inventory :deep([data-slot='table-container']) {
     overflow: visible;
     min-width: 0;
@@ -493,6 +496,10 @@ function timeLeft(expires: string) {
     grid-template-columns: minmax(0, 1fr) auto;
     gap: .75rem 1rem;
     padding: 1rem;
+  }
+  :global(.compact .previews-inventory .preview-row) {
+    padding-block: .75rem;
+    row-gap: .5rem;
   }
   .preview-identity,
   .preview-source,

@@ -1,0 +1,42 @@
+<script setup lang="ts">
+import { Search, X } from 'lucide-vue-next'
+import { Input } from '@madsholme/ui/input'
+import { Button } from '@madsholme/ui/button'
+
+defineProps<{
+  resource: 'project' | 'preview' | 'container'
+  placeholder: string
+  shown: number
+  total?: number
+  filtered: boolean
+}>()
+defineEmits<{ reset: [] }>()
+const query = defineModel<string>({ required: true })
+</script>
+
+<template>
+  <div class="workspace-toolbar inventory-toolbar">
+    <div class="search-field">
+      <Search :size="16" />
+      <Input
+        :id="`${resource}-search`"
+        v-model="query"
+        :aria-label="`Filter ${resource}s`"
+        :placeholder="placeholder"
+        @keydown.esc="query = ''"
+      />
+    </div>
+    <slot />
+    <div class="inventory-results">
+      <span class="result-count" role="status">
+        <template v-if="total != null">
+          <strong>{{ shown }}</strong><template v-if="filtered"> of {{ total }}</template>
+          {{ resource }}{{ (filtered ? total : shown) === 1 ? '' : 's' }}
+        </template>
+      </span>
+      <Button v-if="filtered" size="sm" variant="ghost" @click="$emit('reset')">
+        <X :size="14" />Clear filters
+      </Button>
+    </div>
+  </div>
+</template>
