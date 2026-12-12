@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { FolderGit2, GitBranch, Search, ArrowUpRight } from 'lucide-vue-next'
-import { Input } from '@madsholme/ui/input'
+import { computed, ref } from 'vue'
+import { FolderGit2, GitBranch, ArrowUpRight } from 'lucide-vue-next'
+import InventoryToolbar from '../components/InventoryToolbar.vue'
 import { Badge } from '@madsholme/ui/badge'
 import { Table, TableHeader, TableHead, TableBody, TableRow, TableCell } from '@madsholme/ui/table'
 import { state, filters } from '../dashboard'
@@ -9,8 +9,12 @@ import { home, wordsMatch, up, commitSubject } from '../format'
 import { projectInventories } from '../projects'
 import { projectLocation } from '../project-inventory'
 import InventoryNotice from '../components/InventoryNotice.vue'
+import FilterSelect from '../components/FilterSelect.vue'
+const projectFilter = ref('')
 const projects = computed(() =>
   projectInventories.value.filter((item) =>
+    (projectFilter.value !== 'changes' || item.checkouts.some(tree => tree.changes)) &&
+    (projectFilter.value !== 'linked' || item.project.worktrees.length > 0) &&
     wordsMatch(filters.projects, [
       item.project.name,
       item.project.path,
@@ -20,6 +24,11 @@ const projects = computed(() =>
     ])
   )
 )
+const filtered = computed(() => Boolean(filters.projects || projectFilter.value))
+function resetFilters() {
+  filters.projects = ''
+  projectFilter.value = ''
+}
 </script>
 <template>
   <InventoryNotice
@@ -37,18 +46,25 @@ const projects = computed(() =>
     "
   />
   <div class="workspace-surface project-directory" data-inventory>
-    <div class="workspace-toolbar">
-      <div class="search-field">
-        <Search :size="16" /><Input
-          class="pl-9"
-          v-model="filters.projects"
-          aria-label="Filter projects"
-          placeholder="Find a project, branch, container or VM…"
-          @keydown.esc="filters.projects = ''"
-        />
-      </div>
-      <span class="result-count">{{ projects.length }} projects</span>
-    </div>
+    <InventoryToolbar
+      v-model="filters.projects"
+      resource="project"
+      placeholder="Find a project or branch…"
+      :shown="projects.length"
+      :total="state.projects?.projects.length"
+      :filtered="filtered"
+      @reset="resetFilters"
+    >
+      <FilterSelect
+        v-model="projectFilter"
+        label="Project filter"
+        :options="[
+          { value: '', label: 'All projects' },
+          { value: 'changes', label: 'With changes' },
+          { value: 'linked', label: 'Linked worktrees' },
+        ]"
+      />
+    </InventoryToolbar>
     <p class="directory-note">
       {{
         state.projects?.directory
@@ -97,7 +113,12 @@ const projects = computed(() =>
               >{{ item.checkouts.length }}
               <span>{{ item.checkouts.length === 1 ? 'checkout' : 'checkouts' }}</span></RouterLink
             >
-            <p class="note">Main + {{ item.project.worktrees.length }} linked</p></TableCell
+            <p class="note">
+              {{ item.project.worktrees.length ? `Main + ${item.project.worktrees.length} linked` : 'Main only' }}
+            </p>
+            <p v-if="item.project.worktrees.some(tree => tree.changes)" class="note text-warning">
+              Linked changes
+            </p></TableCell
           >
           <TableCell
             ><RouterLink
@@ -105,7 +126,7 @@ const projects = computed(() =>
               class="inventory-count-link"
               >{{ item.containers.length }} <span>containers</span></RouterLink
             >
-            <p class="note">
+            <p v-if="item.containers.length" class="note">
               {{ item.containers.filter((c) => up(c.container.status)).length }} running
             </p></TableCell
           >
@@ -115,7 +136,7 @@ const projects = computed(() =>
               class="inventory-count-link"
               >{{ item.vms.length }} <span>VMs</span></RouterLink
             >
-            <p class="note">
+            <p v-if="item.vms.length" class="note">
               {{ item.vms.filter((v) => up(v.vm.state)).length }} running
             </p></TableCell
           >
@@ -133,7 +154,7 @@ const projects = computed(() =>
       <h2>
         {{
           state.projects
-            ? filters.projects
+            ? filtered
               ? 'No matching projects'
               : 'No projects discovered'
             : state.errors.projects
@@ -141,10 +162,10 @@ const projects = computed(() =>
             : 'Loading projects…'
         }}
       </h2>
-      <p>
+      <p v-if="state.projects">
         {{
-          filters.projects
-            ? 'Try another name, path or branch.'
+          filtered
+            ? 'Try another search or clear the filters.'
             : 'Configure projects_dir on the host, then refresh.'
         }}
       </p>

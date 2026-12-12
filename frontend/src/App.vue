@@ -32,6 +32,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuCheckboxItem,
   DropdownMenuTrigger,
   DropdownMenuLabel,
   DropdownMenuSeparator,
@@ -60,6 +61,8 @@ import DashboardDialogs from './components/DashboardDialogs.vue'
 const route = useRoute()
 const router = useRouter()
 const mobileOpen = ref(false)
+const compact = ref(store.get('compact') === 'true')
+watch(compact, value => store.set('compact', String(value)))
 const theme = useThemeState(themeController)
 const pages = {
   projects: {
@@ -207,7 +210,7 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <TooltipProvider
-    ><div class="sd-app-shell">
+    ><div class="sd-app-shell" :class="{ compact }">
       <SkipLink @click.prevent="focusMain" />
       <header class="site-header">
         <div class="shell-container header-inner">
@@ -228,6 +231,7 @@ onBeforeUnmount(() => {
           <Button
             v-if="!state.session.signed_in && state.session.password_set"
             variant="ghost"
+            aria-label="Sign in"
             size="sm"
             data-site-header-interactive
             @click="openDialog('signin')"
@@ -248,7 +252,9 @@ onBeforeUnmount(() => {
                 Run <code>devkit web password</code> on the host to enable actions.
               </p>
               <DropdownMenuItem @select="router.push('/settings/secrets')">Secrets</DropdownMenuItem>
-              <DropdownMenuSeparator /><DropdownMenuSub
+              <DropdownMenuSeparator />
+              <DropdownMenuCheckboxItem v-model="compact">Compact layout</DropdownMenuCheckboxItem>
+              <DropdownMenuSub
                 ><DropdownMenuSubTrigger><Palette :size="16" />Theme</DropdownMenuSubTrigger
                 ><DropdownMenuSubContent class="theme-menu"
                   ><DropdownMenuRadioGroup
@@ -355,7 +361,7 @@ onBeforeUnmount(() => {
           ><span class="summary-metric containers-summary"
             ><Container :size="17" /><span class="summary-label">Running containers</span
             ><strong>{{ state.overview?.host.running_containers ?? '—' }}</strong></span
-          ><Activity :size="17" class="monitor-icon" />
+          ><span class="monitor-icon"><Activity :size="16" />Monitor</span>
         </button>
         <p v-if="reclaimable >= 5e9" class="note">
           {{ (reclaimable / 1e9).toFixed(1) }} GB of Docker data reclaimable

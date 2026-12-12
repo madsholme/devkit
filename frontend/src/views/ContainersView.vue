@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { Container as ContainerIcon, Search } from 'lucide-vue-next'
-import { Input } from '@madsholme/ui/input'
+import { computed, ref } from 'vue'
+import { Container as ContainerIcon } from 'lucide-vue-next'
+import InventoryToolbar from '../components/InventoryToolbar.vue'
 import { Table, TableHeader, TableHead, TableBody, TableRow, TableCell } from '@madsholme/ui/table'
 import { filters, state } from '../dashboard'
 import { short, up, wordsMatch } from '../format'
@@ -9,27 +9,34 @@ import ContainerControls from '../components/ContainerControls.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 import FilterSelect from '../components/FilterSelect.vue'
 import InventoryNotice from '../components/InventoryNotice.vue'
+const ownership = ref('')
 const rows = computed(() =>
   (state.containers?.containers || []).filter(
     (c) =>
+      (!ownership.value || ownership.value === (c.registered ? 'registered' : c.managed ? 'managed' : 'outside')) &&
       wordsMatch(filters.containers, [c.name, c.project, c.preview, c.image, c.id, c.status]) &&
       (!filters.containerStatus || up(c.status) === (filters.containerStatus === 'up'))
   )
 )
+const filtered = computed(() => Boolean(filters.containers || ownership.value || filters.containerStatus))
+function resetFilters() {
+  filters.containers = ''
+  ownership.value = ''
+  filters.containerStatus = ''
+}
 </script>
 <template>
   <InventoryNotice :text="state.containers?.warnings?.join(' ')" />
-  <div class="workspace-surface" data-inventory>
-    <div class="workspace-toolbar">
-      <div class="search-field">
-        <Search :size="16" /><Input
-          class="pl-9"
-          v-model="filters.containers"
-          aria-label="Filter containers"
-          placeholder="Filter containers, projects or images…"
-          @keydown.esc="filters.containers = ''"
-        />
-      </div>
+  <div class="workspace-surface containers-inventory" data-inventory>
+    <InventoryToolbar
+      v-model="filters.containers"
+      resource="container"
+      placeholder="Find a container or image…"
+      :shown="rows.length"
+      :total="state.containers?.containers.length"
+      :filtered="filtered"
+      @reset="resetFilters"
+    >
       <FilterSelect
         v-model="filters.containerStatus"
         label="Container status"
@@ -38,8 +45,18 @@ const rows = computed(() =>
           { value: 'up', label: 'Running' },
           { value: 'down', label: 'Not running' },
         ]"
-      /><span class="result-count">{{ rows.length }} containers</span>
-    </div>
+      />
+      <FilterSelect
+        v-model="ownership"
+        label="Container ownership"
+        :options="[
+          { value: '', label: 'All containers' },
+          { value: 'managed', label: 'Managed' },
+          { value: 'registered', label: 'Registered' },
+          { value: 'outside', label: 'Outside devkit' },
+        ]"
+      />
+    </InventoryToolbar>
     <Table
       ><TableHeader
         ><TableRow
@@ -57,7 +74,7 @@ const rows = computed(() =>
           ><TableCell
             ><StatusBadge :status="container.status" />
             <p class="path" :title="container.id">{{ short(container.id) }}</p></TableCell
-          ><TableCell
+          ><TableCell data-label="Project"
             ><strong>{{ container.project || 'Unassigned' }}</strong>
             <p class="note">
               {{
@@ -69,7 +86,7 @@ const rows = computed(() =>
                   : 'Outside devkit')
               }}
             </p></TableCell
-          ><TableCell
+          ><TableCell data-label="Host → container ports"
             ><code v-for="port in container.ports" :key="port" class="block">{{ port }}</code
             ><span v-if="!container.ports.length" class="muted">No published ports</span></TableCell
           ><TableCell><ContainerControls :container="container" /></TableCell></TableRow></TableBody
@@ -85,9 +102,9 @@ const rows = computed(() =>
             : 'Loading containers…'
         }}
       </h2>
-      <p>
+      <p v-if="state.containers">
         {{
-          filters.containers || filters.containerStatus
+          filtered
             ? 'Try changing the filters.'
             : 'Launch a configured project from Projects to create a preview.'
         }}

@@ -95,7 +95,7 @@
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 1rem;
-    padding-block: 1.5rem 1rem;
+    padding-block: 1rem;
     font-size: 0.8125rem;
   }
   .host-identity,
@@ -133,7 +133,19 @@
     background: var(--card);
     box-shadow: var(--sd-highlight), var(--sd-shadow-1);
     padding: 1.1rem 1.25rem;
-    gap: 1.5rem;
+    gap: clamp(.75rem, 2vw, 2rem);
+  }
+  .monitor-icon {
+    display: flex;
+    align-items: center;
+    gap: .45rem;
+    font-size: .8125rem;
+    font-weight: 600;
+    padding-left: 1.25rem;
+    border-left: 1px solid var(--border);
+  }
+  .system-summary:hover .monitor-icon {
+    color: var(--primary);
   }
   .system-summary:hover {
     border-color: var(--ring);
@@ -151,7 +163,7 @@
     color: var(--muted-foreground);
   }
   .summary-metric > [data-slot='progress'] {
-    grid-column: 2 / 4;
+    grid-column: 1 / -1;
     height: 4px;
     margin-top: 0.2rem;
   }
@@ -168,7 +180,7 @@
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 1rem;
-    margin-block: 2rem 1.5rem;
+    margin-block: 1.6rem 1.25rem;
   }
   .workspace-heading h1 {
     display: flex;
@@ -238,6 +250,40 @@
   }
   .filter-select {
     width: 10rem;
+  }
+  .inventory-toolbar .filter-select {
+    width: auto;
+    min-width: 9rem;
+  }
+  .inventory-results {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: .75rem;
+  }
+  .inventory-results strong {
+    color: var(--foreground);
+  }
+  .inventory-results .result-count {
+    margin: 0;
+  }
+  .project-directory-row td,
+  .containers-inventory td {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .project-directory-row .project-link,
+  .containers-inventory .resource-identity {
+    font-size: .9375rem;
+  }
+  .project-directory-row .project-link {
+    flex-wrap: nowrap;
+  }
+  .project-directory-row .project-link > svg {
+    color: var(--primary);
+  }
+  .project-directory-row .inventory-count-link {
+    font-variant-numeric: tabular-nums;
   }
   .directory-note {
     font-size: 0.75rem;
@@ -741,6 +787,32 @@
     margin-inline: auto;
     border-radius: 0.4rem;
   }
+  .compact .host-line {
+    padding-block: .5rem;
+  }
+  .compact .workspace-heading {
+    margin-block: 1rem;
+  }
+  .compact .workspace-heading p {
+    display: none;
+  }
+  .compact .system-summary,
+  .compact .workspace-toolbar {
+    padding-block: .625rem;
+  }
+  @media (min-width: 901px) {
+    .compact [data-inventory] :is(th, td) {
+      padding-block: .5rem;
+    }
+  }
+  @media (max-width: 1000px) {
+    .monitor-icon {
+      display: none;
+    }
+    .system-summary {
+      grid-template-columns: 1fr 1.5fr 1fr 1fr;
+    }
+  }
   @media (max-width: 1279px) {
     .desktop-nav {
       display: none;
@@ -766,23 +838,36 @@
     }
     .system-summary {
       grid-template-columns: 1fr 1fr;
-      gap: 1.25rem;
-      padding: 1rem;
-    }
-    .monitor-icon {
-      display: none;
+      gap: .9rem 1.25rem;
+      padding: .875rem;
     }
     .summary-metric {
       grid-template-columns: auto 1fr;
     }
     .summary-metric strong {
-      grid-column: 2;
-    }
-    .summary-metric > [data-slot='progress'] {
-      grid-column: 2;
+      grid-column: 1 / -1;
     }
     .workspace-heading {
-      margin-top: 1.5rem;
+      margin-block: 1.1rem;
+      gap: .75rem;
+    }
+    .workspace-heading:has(+ .workspace-surface .inventory-toolbar) p {
+      display: none;
+    }
+    .workspace-heading:has(+ .containers-inventory, + .previews-inventory) .heading-actions {
+      width: auto;
+      flex-direction: row;
+    }
+    .compact .summary-metric > svg,
+    .compact .summary-metric > [data-slot='progress'] {
+      display: none;
+    }
+    .compact .summary-metric {
+      grid-template-columns: 1fr;
+      gap: .1rem;
+    }
+    .compact .system-summary {
+      row-gap: .5rem;
     }
     .workspace-heading h1 {
       font-size: 1.5rem;
@@ -794,6 +879,7 @@
       width: 100%;
       justify-content: space-between;
       flex-direction: row-reverse;
+      gap: .5rem;
     }
     .workspace-toolbar {
       padding: 1rem;
@@ -825,6 +911,98 @@
     }
     .signin-label {
       display: none;
+    }
+  }
+  @media (max-width: 900px) {
+    .inventory-toolbar {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: .5rem;
+    }
+    .inventory-toolbar .search-field,
+    .inventory-toolbar .filter-select {
+      min-width: 0;
+      max-width: none;
+      width: 100%;
+    }
+    .inventory-toolbar .search-field,
+    .containers-inventory .inventory-results {
+      grid-column: 1 / -1;
+    }
+    .inventory-results {
+      flex-wrap: wrap;
+      gap: .25rem;
+      justify-content: flex-end;
+    }
+    .containers-inventory table,
+    .containers-inventory tbody {
+      display: block;
+    }
+    .containers-inventory thead {
+      display: none;
+    }
+    .containers-inventory tbody tr {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: .875rem;
+      padding: 1rem;
+    }
+    .containers-inventory tbody tr td {
+      padding: 0;
+      min-width: 0;
+    }
+    .containers-inventory td:nth-child(2) {
+      text-align: right;
+    }
+    .containers-inventory td:nth-child(n + 3) {
+      grid-column: 1 / -1;
+    }
+    .containers-inventory td[data-label]::before {
+      content: attr(data-label);
+      display: block;
+      font-size: .75rem;
+      color: var(--muted-foreground);
+    }
+    .containers-inventory .actions {
+      justify-content: flex-start;
+    }
+    .containers-inventory button {
+      min-height: 2.75rem;
+    }
+    .compact :is(.project-directory, .containers-inventory) tbody tr {
+      padding-block: .75rem;
+      row-gap: .5rem;
+    }
+  }
+  @media (max-width: 480px) {
+    .inventory-toolbar .filter-select {
+      padding-inline: .5rem;
+      font-size: .8125rem;
+    }
+    .inventory-toolbar .inventory-results:has(button) {
+      grid-column: 1 / -1;
+      justify-content: space-between;
+      margin-left: 0;
+    }
+    .inventory-toolbar:has(.inventory-results button) .filter-select:last-of-type {
+      grid-column: 1 / -1;
+    }
+  }
+  @media (max-width: 420px) {
+    .workspace-heading:has(+ .containers-inventory, + .previews-inventory) .updated {
+      display: none;
+    }
+  }
+  @media (max-width: 365px) {
+    .heading-actions .updated {
+      display: none;
+    }
+    .inventory-toolbar .filter-select,
+    .inventory-toolbar .inventory-results {
+      grid-column: 1 / -1;
+    }
+    .project-directory-row .inventory-count-link span {
+      display: block;
     }
   }
   @media (prefers-reduced-motion: reduce) {
@@ -862,7 +1040,7 @@
   }
   .project-directory-row td {
     vertical-align: top;
-    padding-block: 1.5rem;
+    padding-block: 1.1rem;
   }
   .inventory-count-link {
     color: var(--primary);

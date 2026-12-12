@@ -8,6 +8,16 @@ also mentions reclaimable Docker data from 5 GB up) that opens a system monitor:
 per-container usage, top host processes and Docker disk use. Containers and processes
 are sampled only while it is open.
 
+Use **Settings → Compact layout** to reduce spacing in the header and inventory rows.
+The preference stays in this browser and works with any theme.
+
+Projects, Previews and Containers show the filtered count alongside the total.
+Use **Clear filters** to reset the current view, or press Escape in search to clear just the text.
+Projects can show only repositories with linked worktrees or reported changes in any checkout.
+Previews can filter by the presence of a public share, independently of running status.
+Containers can filter by Devkit management, existing stack registration or neither.
+On phones, container details, port bindings and actions stack within each row.
+
 The SwiftDesign navigation offers six views, remembered per browser. New links use `#/projects`,
 `#/previews`, `#/containers`, `#/vms`, `#/worktrees` and `#/history`; existing links without
 the slash continue to work. Projects, Previews, Containers, Virtual machines and Worktrees
