@@ -191,10 +191,26 @@ func keyPurgeDue(cfg cleanupConfig, v *secretResource, key *secretKey, now time.
 	return key.Deleted && cleanupDue(cfg, secretResource{Kind: v.Kind, State: "retired", Deadline: key.Deadline}, now)
 }
 
-func validateKeyPurge(r *secretRegistry, op *secretOperation, cfg cleanupConfig, now time.Time, automatic bool) error {
+func keyPurgeOwner(r *secretRegistry, op *secretOperation) (*secretResource, error) {
 	v := r.Resources[op.Resource]
+	if v == nil || v.ID != op.Resource || v.State != "active" {
+		return nil, fail("Cannot verify the pending key owner")
+	}
+	project := r.Resources[v.Project]
+	if project == nil || project.ID != v.Project || project.Kind != "project" ||
+		project.Project != project.ID || project.State != "active" || (v.Kind == "project" && v != project) {
+		return nil, fail("Cannot verify the pending key project")
+	}
+	return v, nil
+}
+
+func validateKeyPurge(r *secretRegistry, op *secretOperation, cfg cleanupConfig, now time.Time, automatic bool) error {
+	v, err := keyPurgeOwner(r, op)
+	if err != nil {
+		return err
+	}
 	k := r.Keys[secretKeyID(op.Resource, op.Key)]
-	if v == nil || v.State != "active" || k == nil || !k.Deleted || k.DeletedBy != "" {
+	if k == nil || k.Resource != op.Resource || k.Name != op.Key || !k.Deleted || k.DeletedBy != "" {
 		return fail("Pending key purge lost its ownership or deletion metadata")
 	}
 	if automatic && !keyPurgeDue(cfg, v, k, now) {

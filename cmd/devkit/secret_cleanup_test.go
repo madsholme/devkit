@@ -3,9 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -588,5 +591,138 @@ func TestSecretCleanupPendingProject(t *testing.T) {
 	r = cleanupTestRegistry(t)
 	if r.Pending != nil || len(r.Keys) != 0 || r.Resources[ids.Project].State != "destroyed" {
 		t.Fatal("valid cascade never resumed")
+	}
+}
+
+func TestSecretCleanupLegacyKeyFinalization(t *testing.T) {
+	secretFixture(t)
+	repo := newGitRepo(t)
+	run := cleanupTestRun(t, repo.root)
+	ids := run(secretRequest{Operation: "register"}).Context
+	_, token, err := createSecretToken(repo.root, "cleanup", "worktree", []string{"cleanup"}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := cleanupTestRegistry(t)
+	r.Pending = &secretOperation{ID: secretID(), Kind: "purge-key", Resource: ids.Worktree, Key: "GONE"}
+	if err := saveSecretRegistry(&r); err != nil {
+		t.Fatal(err)
+	}
+
+	var code, reads atomic.Int32
+	code.Store(404)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != "GET" {
+			t.Error("journal recovery attempted vault mutation")
+		}
+		switch req.URL.Path {
+		case "/v1/sys/seal-status":
+			w.Write([]byte(`{"initialized":true,"sealed":false}`))
+		case "/v1/kv/metadata/projects/" + ids.Project + "/worktrees/" + ids.Worktree + "/GONE":
+			reads.Add(1)
+			w.WriteHeader(int(code.Load()))
+		default:
+			t.Error("recovery probed an unrelated path")
+			w.WriteHeader(403)
+		}
+	}))
+	defer server.Close()
+	cfg := defaultVaultConfig()
+	cfg.Address = server.URL
+	if err := saveVaultConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	q := secretRequest{Operation: "cleanup-reconcile"}
+	if status, _ := secretAPICall(t, token, q); status != 403 {
+		t.Fatal("application token could finalize journal")
+	}
+	if err := runSecretCleanup(t.Context(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeSecret(t.Context(), secretRequest{Operation: "reconcile", Root: repo.root}); err == nil {
+		t.Fatal("project route accepted legacy journal")
+	}
+	preview := run(q)
+	if preview.Confirmation == "" || !strings.Contains(preview.Message, "GONE") || len(preview.Resources) != 1 || preview.Resources[0].ID != ids.Worktree || reads.Load() != 1 {
+		t.Fatal("missing verified journal-only preview")
+	}
+	q.Confirm = preview.Confirmation
+	for _, status := range []int32{200, 403, 503} {
+		code.Store(status)
+		if _, err := executeSecret(t.Context(), q); err == nil {
+			t.Fatalf("finalized on metadata HTTP %d", status)
+		}
+	}
+	if got := cleanupTestRegistry(t); got.Generation != r.Generation || got.Pending == nil {
+		t.Fatal("uncertain evidence changed pending operation")
+	}
+	code.Store(404)
+	r.Resources[ids.Worktree].Project = ids.Branch
+	if err := saveSecretRegistry(&r); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeSecret(t.Context(), q); err == nil {
+		t.Fatal("accepted invalid project ownership")
+	}
+	r.Resources[ids.Worktree].Project = ids.Project
+	id := secretKeyID(ids.Worktree, "GONE")
+	r.Keys[id] = &secretKey{Resource: ids.Project, Name: "GONE", Deleted: true, Version: 1}
+	if err := saveSecretRegistry(&r); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeSecret(t.Context(), q); err == nil {
+		t.Fatal("accepted mismatched key owner")
+	}
+	delete(r.Keys, id)
+	if err := saveSecretRegistry(&r); err != nil {
+		t.Fatal(err)
+	}
+	fresh := run(q)
+	if fresh.Confirmation == "" || fresh.Confirmation == q.Confirm || cleanupTestRegistry(t).Pending == nil {
+		t.Fatal("stale confirmation finalized journal")
+	}
+	q.Confirm = fresh.Confirmation
+	before := reads.Load()
+	run(q)
+	after := cleanupTestRegistry(t)
+	if reads.Load() != before+1 || after.Pending != nil || after.Resources[ids.Worktree].State != "active" {
+		t.Fatal("journal not finalized after fresh absence check")
+	}
+}
+
+func TestSecretCleanupBoundedGitEvidence(t *testing.T) {
+	secretFixture(t)
+	repo := newGitRepo(t)
+	ids := cleanupTestRun(t, repo.root)(secretRequest{Operation: "register"}).Context
+	repo.git("switch", "--detach")
+	repo.git("worktree", "add", "--detach", filepath.Join(repo.temp, "linked"))
+	if err := os.WriteFile(filepath.Join(repo.common, "worktrees", "linked", "locked"), []byte(strings.Repeat("x", dashboardBatchLimit+1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeSecret(t.Context(), secretRequest{Operation: "cleanup-retire", Resource: ids.Project}); err == nil {
+		t.Fatal("trusted oversized Git inventory")
+	}
+}
+
+func TestSecretCleanupStatusOneInventoryPerBranch(t *testing.T) {
+	secretFixture(t)
+	repo := newGitRepo(t)
+	run := cleanupTestRun(t, repo.root)
+	run(secretRequest{Operation: "register"})
+	for _, key := range []string{"FIRST", "SECOND"} {
+		run(secretRequest{Operation: "set", Scope: "branch", Key: key, Value: "entry"})
+		cleanupTestConfirm(t, run, secretRequest{Operation: "delete", Scope: "branch", Key: key})
+	}
+	now := time.Now().Add(8 * 24 * time.Hour)
+	swap(t, &secretsNow, func() time.Time { return now })
+	scans := 0
+	swap(t, &worktreeLstat, func(path string) (os.FileInfo, error) {
+		if path == repo.root {
+			scans++
+		}
+		return os.Lstat(path)
+	})
+	if run(secretRequest{Operation: "cleanup-status"}).Management["holds"] == nil || scans != 1 {
+		t.Fatalf("expected one inventory for both held keys, got %d", scans)
 	}
 }

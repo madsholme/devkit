@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -118,7 +119,12 @@ func checkActiveBranchReferences(r *secretRegistry, affected ...*secretResource)
 	if err != nil || c.ProjectAnchor != p.Anchor || c.Root != p.Path {
 		return fail("Cannot verify registered project checkout")
 	}
-	inventory, err := gcEvidence(c.Root, c.Common)
+	// Read directly from Git with a timeout and an output limit. Never use
+	// the dashboard's cached inventory as cleanup authority.
+	inventory, err := dashboardWorktrees(context.Background(), c.Root)
+	if err == nil {
+		inventory, err = inventory.verifyRegistrations(c.Common)
+	}
 	if err != nil || !inventory.complete {
 		return fail("Cannot verify all active branch references")
 	}
@@ -159,6 +165,50 @@ func pendingCleanupGuard(r *secretRegistry, cfg cleanupConfig, now time.Time, au
 		return validatePurge(r, op.Resource, cfg, now, automatic)
 	}
 	return nil
+}
+
+// Older versions saved the registry twice after purging one key. A crash
+// between those writes leaves no key record but a live purge journal. Verify
+// metadata absence on both requests and never issue a second DELETE.
+func finalizeLegacyKeyPurge(ctx context.Context, c *vaultClient, r *secretRegistry, q secretRequest, out secretResponse) (secretResponse, error) {
+	op := r.Pending
+	v, err := keyPurgeOwner(r, op)
+	if err != nil {
+		return out, err
+	}
+	if op.ID == "" {
+		return out, fail("Cannot verify the pending operation ID")
+	}
+	for _, k := range r.Keys {
+		if k.Resource == op.Resource && k.Name == op.Key {
+			return out, fail("Conflicting pending key registration")
+		}
+	}
+	path, err := resourceKVPath(v, op.Key)
+	if err != nil {
+		return out, err
+	}
+	if err := checkActiveBranchReferences(r, v); err != nil {
+		return out, err
+	}
+	if status, err := c.status(ctx); err != nil || status.State != "ready" {
+		return out, fail("OpenBao unavailable or sealed")
+	}
+	var ve vaultError
+	if err := c.call(ctx, "GET", "kv/metadata/"+path, nil, nil); !errors.As(err, &ve) || ve.Code != 404 {
+		return out, fail("Cannot confirm absence of the purged key. Preserve the journal and check the matching vault and registry")
+	}
+	out.Resources = []*secretResource{v}
+	out.Confirmation = fmt.Sprintf("finalize-key-purge:%s:%d:%s", digest(op.ID+"\n"+path), r.Generation, cleanupConfigDigest(*out.Cleanup))
+	if q.Confirm != out.Confirmation {
+		out.Message = "Confirm clearing only the completed purge journal for absent key " + op.Key + ". No vault data will change."
+		return out, nil
+	}
+	if err := secretAudit("finalize-key-purge", v.ID, op.Key); err != nil {
+		return out, err
+	}
+	r.Pending = nil
+	return out, saveSecretRegistry(r)
 }
 
 // Only the operator route may explicitly authorize finishing a held purge.
@@ -250,6 +300,9 @@ func executeCleanup(ctx context.Context, r *secretRegistry, q secretRequest) (se
 		if e != nil {
 			return out, e
 		}
+		if op := r.Pending; op.Kind == "purge-key" && op.Origin == "" && r.Keys[secretKeyID(op.Resource, op.Key)] == nil {
+			return finalizeLegacyKeyPurge(ctx, c, r, q, out)
+		}
 		if r.Pending.Kind == "cleanup-purge" || r.Pending.Kind == "purge-key" {
 			return confirmPendingPurge(ctx, c, r, q, out)
 		}
@@ -270,13 +323,14 @@ func executeCleanup(ctx context.Context, r *secretRegistry, q secretRequest) (se
 				}
 			}
 		}
+		checked := map[string]bool{}
 		for _, k := range r.Keys {
 			v := r.Resources[k.Resource]
-			if v == nil || v.State != "active" || !keyPurgeDue(cfg, v, k, now) {
+			if v == nil || v.State != "active" || checked[v.ID] || !keyPurgeDue(cfg, v, k, now) {
 				continue
 			}
-			op := &secretOperation{Kind: "purge-key", Resource: v.ID, Key: k.Name}
-			if err := validateKeyPurge(r, op, cfg, now, true); err != nil {
+			checked[v.ID] = true
+			if err := checkActiveBranchReferences(r, v); err != nil {
 				holds[v.ID] = err.Error()
 			}
 		}

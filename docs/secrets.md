@@ -143,6 +143,8 @@ Use `devkit secrets cleanup status --json` to inspect retired resources and `man
 
 An interrupted operation keeps its place in the journal. Eligible automatic purges can resume after the checks pass. An unknown or manual purge origin requires a new decision. Use `devkit secrets cleanup reconcile` as the host operator. For a pending purge, this previews the remaining target and keys. Confirm only if permanent deletion is intended, even when automatic cleanup is off or retention would otherwise protect them. Other interrupted operations resume their authorized work. Reconciliation cannot recover versions already purged. Backup copies may retain deleted values independently of cleanup policy.
 
+In older versions a single-key purge could finish before Devkit cleared its journal. If the registry entry is already gone, `devkit secrets cleanup reconcile` verifies the exact owner and checks OpenBao for the key's version metadata. When the metadata is absent, the operator can review and confirm clearing just the journal. Devkit repeats the check at confirmation and sends no vault writes. If the key exists, ownership conflicts or the check fails, the journal stays in place. Verify the matching vault and registry before trying again.
+
 ## Integration credentials and existing-host import
 
 ```sh
