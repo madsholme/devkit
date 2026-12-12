@@ -88,7 +88,9 @@ DEVKIT_SHUTDOWN_RUNTIME_TEST=1 DEVKIT_TEST_IMAGE=YOUR_LOCAL_IMAGE \
   python3 tests/resource_shutdown_acceptance.py
 ```
 
-Choose an existing image with `/bin/sh` and `sleep`; the test never pulls images.
+The default run uses a relative QMP socket inside the guest working directory.
+Repeat with `DEVKIT_SHUTDOWN_ABSOLUTE_QMP=1` to cover the absolute socket path.
+Choose an existing image with `/bin/sh` and `sleep`. The test never pulls images.
 `DEVKIT_VM_BINARY` can point at an alternate build. This creates one isolated Docker
 container/volume and a small disposable ACPI-aware QEMU/TCG boot guest. The guest
 handles the virtual power button and exits itself. The test checks both VNC/SPICE,

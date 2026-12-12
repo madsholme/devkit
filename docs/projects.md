@@ -381,6 +381,15 @@ control definitions are supported. Unavailable/missing libvirt domains remain
 unavailable, not stopped. Inventory and private connection discovery still work
 for guests without lifecycle configuration.
 
+### Inspect a project before cleanup
+
+Use [the inspection commands](../README.md#inspect-before-cleanup) to review
+the current checkout, preview containers and registered guests together.
+In `context --json` and `ls --json`, read `saved` only when `saved_known` is true.
+A false or missing `saved_known` leaves the association unknown. Check
+`complete` and `checks` before using the results. Each cleanup command keeps
+its own scope and revalidates the target.
+
 ### Clean up standalone QEMU VMs
 
 Cleanup stops a registered guest through its configured stop adapter and removes its
@@ -584,7 +593,11 @@ Signed-in dashboard users can choose **Turn off** in Virtual Machines, in a proj
 VM list, or in Containers. The confirmation identifies the resource. Existing VM
 adapters still take precedence; other discovered VMs get stop-only native controls:
 local libvirt shutdown by UUID, or QMP `system_powerdown` for standalone QEMU with
-an absolute local Unix server socket (`-qmp unix:/path/to/qmp,server=on,wait=off`).
+a local Unix server socket (`-qmp unix:/path/to/qmp,server=on,wait=off`).
+A relative socket must resolve beneath the running process's current working
+directory without symlinks or `..` components. Devkit never searches for a missing
+socket. If the launcher changes directories or the socket cannot be verified,
+configure one absolute socket for the next authorized launch.
 QMP must belong to the current user and the observed process. The guest must handle
 its virtual power button. PID/start-time checks reject stale instances; devkit never
 sends `quit`, `destroy`, or a kill signal to an observed VM. A VM without QMP or an
