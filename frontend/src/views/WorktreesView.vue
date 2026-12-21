@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { GitBranch, ExternalLink } from 'lucide-vue-next'
+import { GitBranch, ExternalLink, KeyRound } from 'lucide-vue-next'
 import { Button } from '@madsholme/ui/button'
 import { Badge } from '@madsholme/ui/badge'
 import { Table, TableHeader, TableHead, TableBody, TableRow, TableCell } from '@madsholme/ui/table'
@@ -8,6 +8,7 @@ import { state } from '../dashboard'
 import { home, safeURL, up } from '../format'
 import { projectLocation } from '../project-inventory'
 import { webuiV2 } from '../webui'
+import { inventorySecretCounts } from '../v2/secret-counts'
 import GroupedInventory from '../v2/GroupedInventory.vue'
 import GitSummary from '../components/GitSummary.vue'
 import ActionButton from '../components/ActionButton.vue'
@@ -16,6 +17,10 @@ const query = ref('')
 const trees = computed(() => state.overview?.repositories.flatMap(repo =>
   repo.worktrees.map(tree => ({ ...tree, repository: repo.path }))
 ))
+function localSecrets(project: string, checkout: string) {
+  const count = inventorySecretCounts.value.get(project)?.worktrees.get(checkout)
+  return count === 1 ? '1 secret' : (count ?? '—') + ' secrets'
+}
 const preview = (name: string) => state.overview?.previews.find(p => p.name === name)
 </script>
 
@@ -55,6 +60,12 @@ const preview = (name: string) => state.overview?.previews.find(p => p.name === 
                     {{ tree.changes }} {{ tree.changes === 1 ? 'change' : 'changes' }}
                   </Badge>
                   <Badge v-else variant="success">Clean</Badge>
+                  <RouterLink v-if="path && state.session.signed_in" class="secret-count"
+                    :to="projectLocation(path, 'worktrees', tree.path, 'secrets')"
+                    :aria-label="'Local secrets for ' + tree.path + ' · ' + localSecrets(path, tree.path)"
+                    title="Saved in this worktree, excluding inherited secrets">
+                    <KeyRound :size="15" />{{ localSecrets(path, tree.path) }}
+                  </RouterLink>
                 </TableCell>
                 <TableCell data-label="Latest commit">
                   <GitSummary :tree="tree" :separate-status="webuiV2" />
@@ -98,6 +109,20 @@ const preview = (name: string) => state.overview?.previews.find(p => p.name === 
 <style scoped>
 .webui-v2 .worktree-inventory td a { max-width: 100%; white-space: normal; height: auto; }
 .webui-v2 .worktree-inventory td[data-label="Previews"] a { padding-inline: 0; min-height: 36px; }
+.secret-count {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 40px;
+  width: fit-content;
+  font-weight: 600;
+  color: var(--ink);
+}
+.secret-count svg { flex: none; }
+.secret-count:hover { text-decoration: underline; }
+@media (max-width: 900px) {
+  .secret-count { margin-left: auto; min-height: 44px; }
+}
 @media (min-width: 901px) {
   .webui-v2 .worktree-inventory :deep(.actions button) { max-width: 100%; height: auto; min-height: 36px; white-space: normal; }
   .webui-v2 .worktree-inventory :deep(table) { table-layout: fixed; }

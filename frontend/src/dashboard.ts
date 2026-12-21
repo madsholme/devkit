@@ -214,12 +214,12 @@ export async function loadResources() {
     state.busy.resources = false
   }
 }
-export function startPolling() {
+export function startPolling(showingPrivateCounts: () => boolean) {
   void loadSession()
   void refresh()
   void loadResources()
   const inventory = window.setInterval(() => {
-    if (viewingPrivateOutput() || (state.tab === 'secrets' && !state.pending)) void loadSession()
+    if (viewingPrivateOutput() || showingPrivateCounts() || (state.tab === 'secrets' && !state.pending)) void loadSession()
     if (
       !document.hidden &&
       !state.dialog &&

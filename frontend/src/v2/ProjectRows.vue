@@ -3,12 +3,14 @@ import { Box, ChevronRight, FolderGit2, GitBranch, GitFork, KeyRound, Monitor } 
 import { computed } from 'vue'
 import { projectLocation, type ProjectInventory } from '../project-inventory'
 import { home, up, commitSubject } from '../format'
+import { inventorySecretCounts } from './secret-counts'
 import { state } from '../dashboard'
 
 const props = defineProps<{ projects: ProjectInventory[]; grid: boolean }>()
 const colors = ['#7142e8', '#2775dc', '#17965b', '#d0800a', '#d42f7a', '#465de0', '#008d94']
 const rows = computed(() => props.projects.map(({ project, checkouts, containers, vms }) => ({
   project,
+  secrets: inventorySecretCounts.value.get(project.path)?.total,
   changes: checkouts.reduce((n, tree) => n + (tree.changes || 0), 0),
   resources: [
     { id: 'worktrees', label: 'Worktrees', icon: GitFork, count: checkouts.length },
@@ -24,8 +26,9 @@ const rows = computed(() => props.projects.map(({ project, checkouts, containers
   <div class="v2-projects" :class="{ tiles: grid }">
     <div class="labels" aria-hidden="true">
       <span>Project</span><span>Branch</span><span>Worktrees</span><span>Containers</span><span>VMs</span>
+      <span v-if="state.session.signed_in">Secrets</span>
     </div>
-    <article v-for="{ project, resources, changes } in rows" :key="project.path">
+    <article v-for="{ project, resources, changes, secrets } in rows" :key="project.path">
       <RouterLink class="identity" :to="projectLocation(project.path)" :title="home(project.path)">
         <span :style="{ '--hue': colors[(project.name.charCodeAt(0) + 1) % colors.length] }">
           <FolderGit2 :size="19" />
@@ -52,8 +55,11 @@ const rows = computed(() => props.projects.map(({ project, checkouts, containers
 
       </RouterLink>
       <div class="row-links">
-        <RouterLink :to="projectLocation(project.path, 'secrets')" :aria-label="'Secrets for ' + project.name" title="Project secrets">
-          <KeyRound :size="17" />
+        <RouterLink :to="projectLocation(project.path, 'secrets')"
+          :class="{ 'secret-count': state.session.signed_in }"
+          :aria-label="'Secrets for ' + project.name + (state.session.signed_in ? ' · ' + (secrets ?? 'unavailable') : '')"
+          title="Project secrets across all scopes">
+          <KeyRound :size="17" /><span v-if="state.session.signed_in">{{ secrets ?? '—' }}</span>
         </RouterLink>
         <RouterLink :to="projectLocation(project.path)" :aria-label="'Open ' + project.name"><ChevronRight :size="18" /></RouterLink>
       </div>
@@ -66,7 +72,7 @@ const rows = computed(() => props.projects.map(({ project, checkouts, containers
 </template>
 
 <style scoped>
-.v2-projects { container-type: inline-size; --columns: minmax(0,1.35fr) minmax(0,1.3fr) .72fr 1fr .9fr 78px; }
+.v2-projects { container-type: inline-size; --columns: minmax(0,1.35fr) minmax(0,1.3fr) .72fr 1fr .9fr 104px; }
 .v2-projects:not(.tiles), .tiles article {
   border: var(--panel);
   border-radius: 12px;
@@ -117,14 +123,16 @@ article a:hover { color: var(--ink); }
 /* Stacked rows and grid tiles use the same accessible links. */
 article {
   grid-template-areas: "title title links" "branch branch branch" "trees containers machines";
-  grid-template-columns: repeat(3,minmax(0,1fr));
+  grid-template-columns: repeat(2,minmax(0,1fr)) minmax(100px,1fr);
   padding: 10px 14px;
   column-gap: 4px;
 }
 .identity { grid-area: title; }
 .branch { grid-area: branch; margin: 3px 0 5px; }
-.row-links { grid-area: links; }
+.row-links { grid-area: links; justify-self: end; }
 .row-links a { flex: 0 0 44px; min-height: 44px; }
+.row-links .secret-count { flex: none; min-width: 56px; gap: 5px; color: var(--ink); font-weight: 600; }
+.secret-count:hover span { text-decoration: underline; }
 .resource { justify-content: center; flex-wrap: wrap; font-size: 13px; gap: 0 5px; background: var(--background); padding: 5px 0; }
 .resource-label { order: 2; width: 100%; text-align: center; font-size: 11px; color: var(--muted-foreground); }
 .resource svg { display: block; }
@@ -140,7 +148,7 @@ article {
     }
     .identity, .branch, .row-links { grid-area: auto; }
     .branch { margin: 0; }
-    .row-links a { flex: 1; }
+    .row-links { justify-self: stretch; }
     .resource { font-size: 14px; justify-content: start; background: transparent; gap: 7px; }
     .resource svg, .resource-label { display: none; }
     .resource small { display: inline; }

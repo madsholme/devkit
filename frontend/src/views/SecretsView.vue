@@ -1,13 +1,12 @@
 <script setup lang="ts">
-import { computed, onActivated, onDeactivated, ref, watch } from 'vue'
+import { computed, onDeactivated, ref, watch } from 'vue'
 import { ArrowLeft, GitBranch, KeyRound } from 'lucide-vue-next'
 import { Button } from '@madsholme/ui/button'
 import { Badge } from '@madsholme/ui/badge'
 import { Table, TableHeader, TableHead, TableBody, TableRow, TableCell } from '@madsholme/ui/table'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@madsholme/ui/dialog'
-import { loadSession, openDialog, state } from '../dashboard'
-import { APIError } from '../api'
-import { secretCounts, secretRequest } from '../secrets'
+import { openDialog, state } from '../dashboard'
+import { inventorySecretCounts as counts, secretCheckouts as choices } from '../v2/secret-counts'
 import { home } from '../format'
 import { projectLocation } from '../project-inventory'
 import ProjectSecrets from '../components/ProjectSecrets.vue'
@@ -15,51 +14,7 @@ import GroupedInventory from '../v2/GroupedInventory.vue'
 import type { SecretCheckout } from '../v2/inventory-groups'
 
 const query = ref('')
-const choices = computed(() => state.projects?.projects.flatMap(project =>
-  [project.main, ...project.worktrees].map(tree => ({
-    ...tree, main: tree.path === project.main.path, projectPath: project.path, projectName: project.name,
-  }))
-))
-const active = ref(false)
-onActivated(() => { active.value = true })
-onDeactivated(() => { active.value = false; close() })
-const counts = ref(new Map<string, ReturnType<typeof secretCounts>>())
-// Refresh on entry, sign-in, checkout changes or explicit Refresh. Routine
-// inventory polling with identical checkouts should not re-query the broker.
-const inventoryKey = computed(() => active.value && state.session.signed_in
-  ? JSON.stringify(choices.value?.map(t => [t.projectPath, t.path, t.worktree_key, t.git, t.branch]))
-  : undefined)
-watch([inventoryKey, () => state.projectsRefresh], async ([key], _, onCleanup) => {
-  counts.value.clear()
-  if (!key || !choices.value) return
-  let cancelled = false
-  onCleanup(() => { cancelled = true })
-  const trees = choices.value
-  const claims = new Map<string, number>()
-  for (const tree of trees) claims.set(tree.path, (claims.get(tree.path) ?? 0) + 1)
-  const targets = trees.filter(t => t.git && t.main && claims.get(t.path) === 1)
-  // One metadata request per project, with bounded concurrency even on large hosts.
-  async function loadNext() {
-    while (!cancelled) {
-      const tree = targets.shift()
-      if (!tree) return
-      try {
-        const reply = await secretRequest({ operation: 'context', root: tree.path })
-        if (!cancelled && reply.context?.root === tree.path)
-          counts.value.set(tree.projectPath, secretCounts(reply))
-      } catch (error) {
-        if (cancelled) return
-        if (error instanceof APIError && error.status === 401) {
-          cancelled = true
-          counts.value.clear()
-          await loadSession()
-        }
-        // Unregistered or unavailable counts stay unknown, never zero.
-      }
-    }
-  }
-  await Promise.all([loadNext(), loadNext()])
-})
+onDeactivated(close)
 function countLabel(path: string) {
   const count = counts.value.get(path)
   if (!count) return '— secrets'

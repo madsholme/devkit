@@ -11,7 +11,10 @@ Filtering changes the checkout count and leaves the project total intact.
 local entries, even if the checkout inherits secrets. A dash means the count
 is unavailable. Use **Refresh** to check for changes made elsewhere.
 
-Browsing the groups requests count metadata without secret names or values.
+When signed in, select the key count in **Projects** to open shared project
+secrets, or the count in **Worktrees** to open that checkout’s local secrets.
+The same totals apply in all three views. Zero is clickable too. Browsing
+these views requests count metadata without secret names or values.
 Choose **View secrets** on the exact checkout, then filter by name to find
 effective values including inherited ones. **Copy** retrieves just the requested field without showing it. The
 clipboard may retain it. **Reveal** displays it for up to 30 seconds. Changing

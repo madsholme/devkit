@@ -36,12 +36,15 @@ import { bytes, percent, store, home } from './format'
 import SettingsMenu from './components/SettingsMenu.vue'
 import HostStatus from './components/HostStatus.vue'
 import NavigationV2 from './v2/NavigationV2.vue'
+import { watchSecretCounts } from './v2/secret-counts'
 import SystemSummary from './v2/SystemSummary.vue'
 import { webuiV2 } from './webui'
 import InventoryNotice from './components/InventoryNotice.vue'
 import DashboardDialogs from './components/DashboardDialogs.vue'
 const route = useRoute()
 const router = useRouter()
+const showingCounts = computed(() => webuiV2 && ['/projects', '/worktrees', '/secrets'].includes(route.path))
+watchSecretCounts(showingCounts)
 const mobileOpen = ref(false)
 const compactKey = webuiV2 ? 'v2.compact' : 'compact'
 const compact = ref(store.get(compactKey) === 'true')
@@ -189,7 +192,7 @@ function focusMain() {
 }
 let stop = () => {}
 onMounted(() => {
-  stop = startPolling()
+  stop = startPolling(() => showingCounts.value && state.session.signed_in)
   document.addEventListener('keydown', shortcut)
 })
 onBeforeUnmount(() => {

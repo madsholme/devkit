@@ -36,7 +36,9 @@ layout and last global view.
 - **Worktrees** groups checkouts by project and counts those with uncommitted
   changes. Filter by Git status or preview presence, or search for a branch,
   path, commit or preview. Unavailable Git status is shown separately.
-  Choose a branch to open its checkout. **Open project** in either view goes
+  Choose a branch to open its checkout. When signed in, choose the key count
+  below the Git status to open secrets saved in that exact worktree. The
+  count excludes inherited entries. **Open project** in either view goes
   to the project's Worktrees tab. Unmatched repositories and previews remain
   visible without a project link. A preview with a missing checkout can still
   appear under its uniquely matched repository, but cannot open checkout secrets.
@@ -46,7 +48,9 @@ layout and last global view.
   goes to the project overview. Classic UI keeps its daily timeline.
 - Search Projects by name, path, branch or runtime. Switch between list and grid.
   The amber count includes local changes across all checkouts. Open a resource
-  count to see the matching project section. Press `/` to focus the current search
+  count to see the matching project section. When signed in, the key shows
+  the total across all active scopes and opens the project’s Secrets tab.
+  Press `/` to focus the current search
   field or open preview search on pages without one.
 - **Secrets** in the sidebar or the phone header opens `#/secrets` after
   sign-in. Each collapsible project header shows its total saved secrets,

@@ -586,3 +586,56 @@ test('secret counts refresh on demand and late results cannot follow a new sessi
   await expect(atlas.locator('td[data-label="Local secrets"]').first()).toHaveText('4')
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360)
 })
+
+test('secret links open the project or exact worktree from either inventory', async ({ page, context }) => {
+  await context.addCookies([{ name: 'fixture', value: 'signed', url: 'http://127.0.0.1:4178' }])
+  await page.route('**/api/projects*', async route => {
+    const data = await (await route.fetch()).json()
+    data.projects[0].worktrees[0].branch = 'main'
+    await route.fulfill({ json: data })
+  })
+  await page.route('**/api/overview*', async route => {
+    const data = await (await route.fetch()).json()
+    data.repositories[0].worktrees[1].branch = 'main'
+    await route.fulfill({ json: data })
+  })
+  await page.clock.install()
+  const lists: string[] = []
+  await page.route('**/api/secrets', async route => {
+    const { operation, root, scope } = route.request().postDataJSON()
+    expect(['context', 'list']).toContain(operation)
+    if (operation === 'list') lists.push(root + ':' + scope)
+    await route.fulfill({ json: {
+      context: { project: 'p', root, worktree: 'w' },
+      counts: { p: 2, w: 0, review: 3 },
+      resources: [
+        { id: 'w', kind: 'worktree', state: 'active', path: root },
+        { id: 'review', kind: 'worktree', state: 'active', path: root + '-review' },
+      ], records: [],
+    } })
+  })
+  await page.goto('/#/projects')
+  const project = page.getByRole('link', { name: 'Secrets for atlas' })
+  await expect(project).toHaveText('5')
+  await page.getByRole('button', { name: 'Grid view' }).click()
+  await expect(project).toHaveText('5')
+  expect(lists).toEqual([])
+  await project.click()
+  const scope = page.getByRole('region', { name: 'Project secrets' }).getByLabel('Scope', { exact: true })
+  await expect(scope).toHaveValue('project')
+  await page.goto('/#/worktrees')
+  const links = page.getByRole('region', { name: 'atlas', exact: true }).getByRole('link', { name: /Local secrets for/ })
+  await expect(links).toHaveText(['0 secrets', '3 secrets'])
+  await expect(links.first()).toHaveAttribute('href', /tree=.*atlas&resource=secrets$/)
+  await page.setViewportSize({ width: 360, height: 800 })
+  await links.last().click()
+  await expect(page).toHaveURL(/tree=.*atlas-review&resource=secrets$/)
+  await expect(scope).toHaveValue('worktree')
+  await expect.poll(() => lists).toContain('/home/demo/Work/atlas-review:worktree')
+  await page.goto('/#/worktrees')
+  await expect(links).toHaveCount(2)
+  await context.clearCookies()
+  await page.clock.fastForward(11000)
+  await expect(links).toHaveCount(0)
+  await expect(page.getByText('atlas-review', { exact: false }).first()).toBeVisible()
+})
