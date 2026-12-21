@@ -15,6 +15,27 @@ export interface SecretReply {
   confirmation?: string; message?: string; cleanup?: CleanupConfig; history?: SecretHistory
   management?: { agents?: Record<string, string>; status?: { state: string; version?: string }; config?: { provider: string; image: string; backup: BackupConfig }; url?: string; maintenance?: string; integrations?: { service: string; key: string; source: string }[] }
 }
+// Context counts are active, owned entries. Never count inherited copies or
+// keep credential records in the inventory.
+export function secretCounts({ context, counts, resources }: SecretReply) {
+  if (!counts || !context?.project || counts[context.project] == null) return
+  const worktrees = new Map<string, number | undefined>()
+  let branches = 0
+  for (const resource of resources ?? []) {
+    if (resource.state !== 'active') continue
+    if (resource.kind === 'branch') branches += counts[resource.id] ?? 0
+    if (resource.kind === 'worktree' && resource.path) {
+      worktrees.set(resource.path, worktrees.has(resource.path) ? undefined : counts[resource.id])
+    }
+  }
+  return {
+    total: Object.values(counts).reduce((sum, count) => sum + count, 0),
+    shared: counts[context.project],
+    branches,
+    worktrees,
+  }
+}
+
 export type SecretRequest = { operation: string; [key: string]: unknown }
 export function needsConfirmation(request: SecretRequest, reply: SecretReply): boolean {
   return Boolean(reply.confirmation && reply.confirmation !== request.confirm)

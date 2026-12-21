@@ -29,7 +29,7 @@ import ProjectVMs from '../components/ProjectVMs.vue'
 import InventoryNotice from '../components/InventoryNotice.vue'
 import type { Checkout } from '../types'
 import { request } from '../api'
-import { secretRequest, type SecretReply } from '../secrets'
+import { secretCounts, secretRequest, type SecretReply } from '../secrets'
 const route = useRoute()
 const inventory = computed(() =>
   projectInventories.value.find((i) => i.project.path === route.params.project)
@@ -62,20 +62,19 @@ const containersFor = (t: Checkout) =>
   inventory.value?.containers.filter((r) => r.checkout?.path === t.path) || []
 const vmsFor = (t: Checkout) =>
   inventory.value?.vms.filter((r) => r.checkout?.path === t.path) || []
-const secretSummary = ref<SecretReply>()
+const secretSummary = ref<ReturnType<typeof secretCounts>>()
 const documentCount = ref<number>()
 let secretGeneration = 0, documentGeneration = 0
-const secretTotal = computed(() => secretSummary.value?.counts ? Object.values(secretSummary.value.counts).reduce((sum, n) => sum + n, 0) : undefined)
+const secretTotal = computed(() => secretSummary.value?.total)
 const documentRoot = computed(() => section.value === 'documents' && treePath.value ? tree.value?.path : project.value?.main.path)
 function updateSecretSummary(reply: SecretReply) {
-  if (state.session.signed_in && inventory.value?.checkouts.some(t => t.path === reply.context.root)) { secretGeneration++; secretSummary.value = reply }
+  if (state.session.signed_in && inventory.value?.checkouts.some(t => t.path === reply.context.root)) { secretGeneration++; secretSummary.value = secretCounts(reply) }
 }
 function updateDocumentCount(count: number, root: string) {
   if (root === documentRoot.value) { documentGeneration++; documentCount.value = count }
 }
 function worktreeSecretCount(path: string) {
-  const owner = secretSummary.value?.resources?.find(r => r.kind === 'worktree' && r.path === path && r.state === 'active')
-  return owner ? secretSummary.value?.counts?.[owner.id] : undefined
+  return secretSummary.value?.worktrees.get(path)
 }
 watch(() => [project.value?.main.path, state.session.signed_in, state.updated.projects], async () => {
   const current = ++secretGeneration

@@ -82,6 +82,10 @@ test('phone secrets picker only fetches values on explicit request and clears on
   const reads: string[] = []
   await page.route('**/api/secrets', async route => {
     const q = route.request().postDataJSON()
+    if (q.operation === 'context' && !q.scope) {
+      expect(['/home/demo/Work/atlas', '/home/demo/Work/beacon']).toContain(q.root)
+      return route.fulfill({ json: { context: { project: 'p', root: q.root }, counts: { p: 2 } } })
+    }
     reads.push(q.operation)
     expect(q.root).toBe('/home/demo/Work/atlas-review')
     expect(q.scope).toBe('worktree')
@@ -406,11 +410,28 @@ test('opening a preview’s events clears previous History filters', async ({ pa
   await expect(page.locator('main tbody')).toContainText('Live preview')
 })
 
-test('Secrets groups checkouts without requesting any secrets until a checkout is opened', async ({ page, context }) => {
+test('Secrets groups checkouts and only requests counts until a checkout is opened', async ({ page, context }) => {
   await context.addCookies([{ name: 'fixture', value: 'signed', url: 'http://127.0.0.1:4178' }])
   const calls: string[] = []
+  const countRoots: string[] = []
   await page.route('**/api/secrets', async route => {
-    const { operation, root, scope } = route.request().postDataJSON()
+    const q = route.request().postDataJSON()
+    const { operation, root, scope } = q
+    if (operation === 'context' && !scope) {
+      expect(q).toEqual({ operation: 'context', root })
+      countRoots.push(root)
+      if (root === '/home/demo/Work/beacon') return route.fulfill({ status: 503, json: { error: 'Unavailable' } })
+      return route.fulfill({ json: {
+        context: { project: 'p', root, worktree: 'main' },
+        counts: { p: 2, b: 3, main: 0, review: 1 },
+        resources: [
+          { id: 'b', kind: 'branch', state: 'active', name: 'feature/search' },
+          { id: 'main', kind: 'worktree', state: 'active', path: root },
+          { id: 'old', kind: 'worktree', state: 'retired', path: root + '-review' },
+          { id: 'review', kind: 'worktree', state: 'active', path: root + '-review' },
+        ],
+      } })
+    }
     calls.push(operation)
     await route.fulfill({ json: {
       context: { project: 'p', worktree: 'w', root },
@@ -425,9 +446,20 @@ test('Secrets groups checkouts without requesting any secrets until a checkout i
   const beacon = page.getByRole('region', { name: 'beacon', exact: true })
   await expect(atlas).toContainText('2 checkouts')
   await expect(beacon).toContainText('1 checkout')
+  await expect(atlas.locator('header')).toContainText('6 secrets')
+  await expect(atlas.locator('header')).toContainText('2 shared')
+  await expect(atlas.locator('header')).toContainText('3 on branches')
+  await page.setViewportSize({ width: 320, height: 800 })
+  expect(await atlas.locator('header button').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  await expect(atlas.locator('td[data-label="Local secrets"]')).toHaveText(['0', '1'])
+  await expect(beacon.locator('header')).toContainText('— secrets')
+  await expect(beacon.locator('td[data-label="Local secrets"]')).toHaveText('—')
+  expect(countRoots.sort()).toEqual(['/home/demo/Work/atlas', '/home/demo/Work/beacon'])
   await expect(atlas.getByRole('link', { name: 'Secrets for atlas' })).toHaveAttribute('href', /atlas\/secrets$/)
   await atlas.getByRole('button', { name: /atlas.*checkouts/ }).click()
   await expect(atlas.locator('tbody')).toBeHidden()
+  await expect(atlas.locator('header')).toContainText('6 secrets')
   await page.getByRole('combobox', { name: 'Secrets project' }).click()
   await page.getByRole('option', { name: 'atlas', exact: true }).click()
   await expect(beacon).toHaveCount(0)
@@ -436,6 +468,9 @@ test('Secrets groups checkouts without requesting any secrets until a checkout i
   await expect(page.locator('.inventory-results')).toContainText('1 of 3 checkouts')
   await page.getByLabel('Find a checkout').fill('atlas-search')
   await expect(atlas.locator('tbody')).toContainText('feature/search')
+  await expect(atlas.locator('header')).toContainText('6 secrets')
+  await expect(atlas.locator('td[data-label="Local secrets"]')).toHaveText('1')
+  expect(countRoots).toHaveLength(2)
   await page.getByRole('combobox', { name: 'Checkout previews' }).click()
   await page.getByRole('option', { name: 'No previews' }).click()
   await expect(page.getByText('No matching checkouts')).toBeVisible()
@@ -500,4 +535,54 @@ test('secret checkout closes and clears revealed values when the session expires
   await expect(page.locator('output')).toHaveCount(0)
   await expect(page.getByText('TEST_KEY')).toHaveCount(0)
   await expect(page.locator('.inventory-group')).toHaveCount(0)
+})
+
+test('secret counts refresh on demand and late results cannot follow a new session', async ({ page, context }) => {
+  const cookie = { name: 'fixture', value: 'signed', url: 'http://127.0.0.1:4178' }
+  await context.addCookies([cookie])
+  await page.setViewportSize({ width: 360, height: 800 })
+  await page.clock.install()
+  let release!: () => void
+  const delayed = new Promise<void>(resolve => { release = resolve })
+  let requests = 0
+  await page.route('**/api/secrets', async route => {
+    const { operation, root } = route.request().postDataJSON()
+    expect(operation).toBe('context')
+    if (!root.endsWith('/atlas')) {
+      return route.fulfill({ json: { context: { project: 'p', root: '/wrong' }, counts: { p: 123 } } })
+    }
+    const n = ++requests
+    if (n === 3) await delayed
+    await route.fulfill({ json: {
+      context: { project: 'p', root, worktree: 'w' },
+      resources: [{ id: 'w', kind: 'worktree', state: 'active', path: root }],
+      counts: { p: 0, w: n === 1 ? 0 : n },
+    } })
+  })
+  await page.goto('/#/secrets')
+  const atlas = page.getByRole('region', { name: 'atlas', exact: true })
+  await expect(atlas.locator('header')).toContainText('0 secrets')
+  await expect(atlas.locator('td[data-label="Local secrets"]')).toHaveText(['0', '—'])
+  await expect(page.getByRole('region', { name: 'beacon' }).locator('header')).toContainText('— secrets')
+  await page.clock.fastForward(11000)
+  const refresh = page.getByRole('button', { name: 'Refresh', exact: true })
+  await expect(refresh).toBeEnabled()
+  expect(requests).toBe(1)
+  await refresh.click()
+  await expect(atlas.locator('header')).toContainText('2 secrets')
+  await expect(atlas.locator('td[data-label="Local secrets"]').first()).toHaveText('2')
+  await refresh.click()
+  await expect.poll(() => requests).toBe(3)
+  await context.clearCookies()
+  await page.clock.fastForward(11000)
+  await expect(atlas).toHaveCount(0)
+  await context.addCookies([cookie])
+  await page.clock.fastForward(11000)
+  await expect(atlas.locator('header')).toContainText('4 secrets')
+  const pending = page.waitForResponse('**/api/secrets')
+  release()
+  await (await pending).finished()
+  await expect(atlas.locator('header')).toContainText('4 secrets')
+  await expect(atlas.locator('td[data-label="Local secrets"]').first()).toHaveText('4')
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360)
 })

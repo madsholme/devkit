@@ -4,10 +4,16 @@ Devkit stores development passwords in a managed OpenBao instance. An agent can 
 
 In [WebUI v2](dashboard.md#webui-v2), choose **Secrets** in the sidebar or
 the key in the phone header. Checkouts are grouped by project. Search by
-project, path, branch or preview. The counts refer to matching checkouts.
-Browsing the groups does not request secret names or values. Choose **View
-secrets** on the exact checkout, then filter by name to find effective values including inherited
-ones. **Copy** retrieves just the requested field without showing it. The
+project, path, branch or preview. Each header shows the project total across
+all active scopes, how many are shared, and any entries saved on branches.
+Filtering changes the checkout count and leaves the project total intact.
+**Local secrets** counts only entries saved in that worktree. Zero means no
+local entries, even if the checkout inherits secrets. A dash means the count
+is unavailable. Use **Refresh** to check for changes made elsewhere.
+
+Browsing the groups requests count metadata without secret names or values.
+Choose **View secrets** on the exact checkout, then filter by name to find
+effective values including inherited ones. **Copy** retrieves just the requested field without showing it. The
 clipboard may retain it. **Reveal** displays it for up to 30 seconds. Changing
 the name filter, changing checkout or closing the picker clears the reveal.
 Use **Manage secrets** for that worktree or **Project secrets** in the group

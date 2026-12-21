@@ -177,7 +177,7 @@ function resetFilters() {
           <ChevronDown :size="16" />
           <component :is="group.path ? FolderGit2 : Layers" :size="18" />
           <strong>{{ group.label }}</strong>
-          <span>{{ group.summary }}</span>
+          <span><slot name="summary" :path="group.path" :summary="group.summary">{{ group.summary }}</slot></span>
         </button>
       </h2>
       <RouterLink v-if="group.path && group.canOpen" :to="projectLocation(group.path, projectSection)"

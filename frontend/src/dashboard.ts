@@ -47,6 +47,7 @@ export const state = reactive({
   pending: false,
   session: { signed_in: false, password_set: false } as Session,
   overview: null as Overview | null,
+  projectsRefresh: '',
   projects: null as { projects: Project[]; directory: string; warnings: string[] } | null,
   containers: null as { containers: Container[]; warnings?: string[] } | null,
   vms: null as { vms: VM[]; warnings: string[] } | null,
@@ -170,8 +171,10 @@ async function loadInventory(
     const data = await request<unknown>(path, { signal: AbortSignal.timeout(20000) })
     if (key === 'history') state.history = (data as { events: HistoryEvent[] | null }).events || []
     else if (key === 'overview') state.overview = data as Overview
-    else if (key === 'projects') state.projects = data as NonNullable<typeof state.projects>
-    else if (key === 'containers') state.containers = data as NonNullable<typeof state.containers>
+    else if (key === 'projects') {
+      state.projects = data as NonNullable<typeof state.projects>
+      if (batch) state.projectsRefresh = batch
+    } else if (key === 'containers') state.containers = data as NonNullable<typeof state.containers>
     else state.vms = data as NonNullable<typeof state.vms>
     state.errors[key] = ''
     state.updated[key] = new Date().toLocaleTimeString()

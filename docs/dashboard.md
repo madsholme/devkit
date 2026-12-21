@@ -49,9 +49,11 @@ layout and last global view.
   count to see the matching project section. Press `/` to focus the current search
   field or open preview search on pages without one.
 - **Secrets** in the sidebar or the phone header opens `#/secrets` after
-  sign-in. Each project has a collapsible section with its matching checkout
-  count. Filter by project, checkout type or preview presence. Choose **View
-  secrets** to [find or copy a credential](secrets.md) for a checkout.
+  sign-in. Each collapsible project header shows its total saved secrets,
+  shared and branch counts, and matching checkouts. **Local secrets** shows
+  entries saved in each worktree, excluding inherited secrets. A dash means
+  the count is unavailable. Filter by project, checkout type or preview presence.
+  Choose **View secrets** to [find or copy a credential](secrets.md) for a checkout.
   **Project secrets** opens the shared scope, like the key on Projects.
 - Settings includes the same SwiftDesign quick picker as PlayWarden. Choose
   **System**, **RN**, **RN Light** or **SW Light** to preview a theme while

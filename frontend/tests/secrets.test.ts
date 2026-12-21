@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { confirmationPreview, needsConfirmation, transientSecret, validRetention } from '../src/secrets'
+import { confirmationPreview, needsConfirmation, secretCounts, transientSecret, validRetention } from '../src/secrets'
 describe('secret value lifetime and cleanup settings', () => {
   it('does not restore a revealed value after the context has changed', async () => {
     let finish!: (value: string) => void
@@ -40,4 +40,17 @@ describe('secret confirmation', () => {
     const reply = { confirmation, context: { project: 'p', root: '/demo' }, records: [] }
     expect(needsConfirmation({ operation: 'cleanup-retire', confirm }, reply)).toBe(review)
   })
+})
+
+it('keeps only count metadata and treats conflicting worktree registrations as unavailable', () => {
+  const tree = { name: 'main', kind: 'worktree', state: 'active', path: '/repo' }
+  const reply = {
+    context: { project: 'p', root: '/repo' }, records: null, value: 'synthetic-only',
+    counts: { p: 1, a: 2, b: 3 },
+    resources: [{ ...tree, id: 'a' }, { ...tree, id: 'b' }],
+  }
+  expect(secretCounts(reply)).toEqual({
+    total: 6, shared: 1, branches: 0, worktrees: new Map([['/repo', undefined]]),
+  })
+  expect(secretCounts({ ...reply, counts: undefined })).toBeUndefined()
 })
