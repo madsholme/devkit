@@ -20,25 +20,26 @@ import (
 // instead reserves a new child of the configured projects directory.
 
 type actionRequest struct {
-	GitHubOwner  string `json:"github_owner"`
-	GitHubRepo   string `json:"github_repo"`
-	GitHubPublic bool   `json:"github_public"`
-	GitHubPush   bool   `json:"github_push"`
-	Path         string `json:"path"`
-	Expected     string `json:"expected"`
-	Content      string `json:"content"`
-	Name         string `json:"name"`
-	Remote       string `json:"remote"`
-	AgentNotes   string `json:"agent_notes"`
-	VM           string `json:"vm"`
-	Container    string `json:"container"`
-	Action       string `json:"action"`
-	Preview      string `json:"preview"`
-	Worktree     string `json:"worktree"`
-	Repo         string `json:"repo"`
-	Host         string `json:"host"`
-	Hours        int    `json:"hours"`
-	Confirm      string `json:"confirm"`
+	Cleanup      cleanupChoices `json:"cleanup"`
+	GitHubOwner  string         `json:"github_owner"`
+	GitHubRepo   string         `json:"github_repo"`
+	GitHubPublic bool           `json:"github_public"`
+	GitHubPush   bool           `json:"github_push"`
+	Path         string         `json:"path"`
+	Expected     string         `json:"expected"`
+	Content      string         `json:"content"`
+	Name         string         `json:"name"`
+	Remote       string         `json:"remote"`
+	AgentNotes   string         `json:"agent_notes"`
+	VM           string         `json:"vm"`
+	Container    string         `json:"container"`
+	Action       string         `json:"action"`
+	Preview      string         `json:"preview"`
+	Worktree     string         `json:"worktree"`
+	Repo         string         `json:"repo"`
+	Host         string         `json:"host"`
+	Hours        int            `json:"hours"`
+	Confirm      string         `json:"confirm"`
 }
 
 // plannedAction is a checked request: the devkit arguments, where to run them and what they lock.
@@ -85,6 +86,24 @@ func repoDir(trees []worktree, preferred string) string {
 }
 
 func planActionContext(ctx context.Context, req actionRequest) (plannedAction, error) {
+	if req.Action == "project-cleanup" {
+		plan, err := dashboardCleanupPlan(ctx, req)
+		if err != nil {
+			return plannedAction{}, err
+		}
+		if req.Confirm == "" || req.Confirm != plan.Confirmation {
+			return plannedAction{}, fail("Cleanup targets changed. Review the current plan.")
+		}
+		c := plan.Choices
+		args := []string{"project", "cleanup"}
+		if c.All {
+			args = append(args, "--all")
+		} else {
+			args = append(args, "--branch", c.Branch)
+		}
+		args = append(args, "--previews", c.Previews, "--vms", c.VMs, "--external", c.External, "--secrets", c.Secrets, "--confirm", req.Confirm)
+		return plannedAction{args: args, dir: plan.Root, target: "repo " + plan.checkout.Common, title: "Clean up " + filepath.Base(plan.Root)}, nil
+	}
 	if req.Action == "document-save" {
 		return planDocumentSaveContext(ctx, req)
 	}

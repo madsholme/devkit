@@ -182,6 +182,7 @@ API access is also available for app-owned storage over LAN/Tailscale HTTPS. See
 | `devkit web` | Serve the dashboard (see [Dashboard](docs/dashboard.md)); `devkit web password` enables its actions |
 | `devkit git fetch / sync / push` | Fetch origin, safely fast-forward from its upstream, or push explicitly |
 | `devkit vms [--json]` | QEMU/libvirt VMs, including stopped managed guests, sizing and private connections |
+| `devkit project cleanup --branch NAME` or `devkit project cleanup --all` | [Review and confirm cleanup](docs/projects.md#clean-up-a-branch-or-project) of previews, registered stacks, QEMU guests and secrets |
 | `devkit cleanup --vm NAME [--purge] [--yes]` | Stop/unregister one configured QEMU VM; dry run by default, retain files unless an explicit purge adapter is requested |
 | `devkit cleanup --project SLUG [--purge] [--yes]` | Clean all registered QEMU VMs in that exact project; preflight the whole batch first |
 | `devkit ls [--json]` | Preview IDs, modes, web health/status, source commits and URLs |
@@ -203,6 +204,13 @@ Run lifecycle commands inside the owning Git repository; `ls` works anywhere. Se
 [Previews](docs/previews.md) for what each command does to a preview and its data.
 
 ## Inspect before cleanup
+
+For a branch or an entire Git project, use **Projects → Clean up** after
+signing in or run `devkit project cleanup --branch feature/search --json`.
+Replace `--branch feature/search` with `--all` to cover the repository.
+The [review](docs/projects.md#clean-up-a-branch-or-project) defaults to stopping
+previews, keeping VMs and external stacks, and retiring eligible managed secrets.
+Only a matching `--confirm PLAN` applies changes.
 
 From the owning checkout, replace `SLUG` with the exact project name. These
 commands inspect current state and show two separate dry runs.

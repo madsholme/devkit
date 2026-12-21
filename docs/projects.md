@@ -381,6 +381,63 @@ control definitions are supported. Unavailable/missing libvirt domains remain
 unavailable, not stopped. Inventory and private connection discovery still work
 for guests without lifecycle configuration.
 
+### Clean up a branch or project
+
+Create new linked checkouts in your agent’s dedicated worktree directory outside
+`projects_dir`. Keep archives there or in a separate archive location. Devkit
+groups registered checkouts by Git common directory. A leftover sibling directory
+without Git metadata can appear as its own project. Inspect existing folders
+before moving anything, especially VM disks and source mounts.
+
+From any surviving checkout, preview one exact branch or all checkouts that share
+its Git common directory. Project names and folder prefixes never select targets.
+
+```sh
+devkit project cleanup --branch feature/search --json
+devkit project cleanup --all --json
+```
+
+Choose the scope and options **before** reviewing. The following example explicitly
+removes preview data and unregisters QEMU guests while keeping guest files.
+
+```sh
+devkit project cleanup --branch feature/search --previews remove --vms unregister --json
+# After inspecting the result, replace PLAN with data.confirmation from that run.
+devkit project cleanup --branch feature/search --previews remove --vms unregister --confirm PLAN --json
+```
+
+| Option | Default | Other choice |
+|---|---|---|
+| `--previews` | `stop` retains containers and data. Already stopped groups stay stopped. | `remove` includes exited containers, networks and disposable volumes, including databases. Both actions end active shares. |
+| `--external` | `keep` leaves registered existing Compose stacks alone. | `stop` requests graceful stop by exact full container ID and retains data. |
+| `--vms` | `keep` preserves guests, registrations and disks. | `unregister` stops registered standalone QEMU guests and edits the owning recipes. Disks remain. Save any files inside a checkout before removing it. |
+| `--secrets` | `retire` uses the current recovery policy. | `keep` preserves credentials, for example when retained VMs still use them. |
+
+A branch selects its live previews by exact branch identity. VM recipes and
+registered stacks follow its current Git checkout. Inspect them before releasing
+the branch. A review belongs to a commit and can serve several branches.
+Handle it by exact preview ID or with whole-project cleanup. For a mixture of
+saved and retired guests leave VMs on keep and use the individual commands below.
+Unregistered guests, libvirt and unrelated containers remain under their existing
+managers. Check `devkit vms --json` and `devkit containers --json` separately.
+
+The broker retires the branch's own secret scope or the project and its
+descendants. Worktree overrides stay independent of branch retirement. If also
+retiring a worktree, record its verified ID before removal and use
+[secret retirement](secrets.md#cleanup-is-configurable) on that ID. A checked-out
+branch leaves branch or parent retirement pending. Other planned work can proceed.
+After authorized Git work releases the branch, run a fresh review from a surviving
+checkout and confirm the remaining targets. Keep the registered project root
+available until retirement is verified. Devkit never switches or removes branches,
+moves user files or changes cleanup policy during this operation.
+
+Review `data.targets` for planned, kept and pending items. An absent confirmation
+means there is nothing ready to apply. A changed target or option invalidates
+the plan. Application reports each result and exits nonzero for pending or failed
+work. A failure stops the sequence and leaves subsequent planned targets marked
+`not_attempted`. Earlier changes remain in effect. Check Docker, VM recipes and
+`devkit secrets cleanup status --json` before retrying. No automatic retry runs.
+
 ### Inspect a project before cleanup
 
 Use [the inspection commands](../README.md#inspect-before-cleanup) to review

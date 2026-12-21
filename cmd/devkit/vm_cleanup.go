@@ -16,6 +16,7 @@ import (
 // delegated to a trusted project adapter after the guest is confirmed stopped.
 type vmCleanupTarget struct {
 	vmTarget
+	roots   []string
 	sources vmDiscoverySources
 	problem string
 }
@@ -25,9 +26,9 @@ type vmCleanupRecipe struct {
 	info       os.FileInfo
 }
 
-func vmCleanupCatalog(ctx context.Context) ([]vmCleanupTarget, error) {
+func vmCleanupCatalog(ctx context.Context, roots ...string) ([]vmCleanupTarget, error) {
 	sources := vmSources()
-	rows, projects, err := sources.mutationInventory(ctx)
+	rows, projects, err := sources.mutationInventory(ctx, roots...)
 	if err != nil {
 		return nil, err
 	}
@@ -38,7 +39,7 @@ func vmCleanupCatalog(ctx context.Context) ([]vmCleanupTarget, error) {
 				return nil, err
 			}
 			id := "vm-" + digest(cfg.root, s.key())
-			t := vmCleanupTarget{sources: sources, vmTarget: vmTarget{
+			t := vmCleanupTarget{roots: roots, sources: sources, vmTarget: vmTarget{
 				root: cfg.root, project: cfg.Project, selector: s,
 				vm: virtualMachine{ID: id, ControlID: id, Name: firstOf(s.Name, s.UUID), State: "stopped", Source: "qemu"},
 			}}
@@ -220,7 +221,7 @@ func freshCleanupTarget(t vmCleanupTarget, purge bool) (vmCleanupTarget, error) 
 }
 
 func freshCleanupTargetContext(ctx context.Context, t vmCleanupTarget, purge bool) (vmCleanupTarget, error) {
-	targets, err := vmCleanupCatalog(ctx)
+	targets, err := vmCleanupCatalog(ctx, t.roots...)
 	if err != nil {
 		return t, err
 	}
@@ -298,6 +299,9 @@ func cleanupProcessAbsent(t vmCleanupTarget) error {
 }
 
 func applyVMCleanup(t vmCleanupTarget, r *vmCleanupRecipe, purge bool) error {
+	return applyVMCleanupContext(context.Background(), t, r, purge, false)
+}
+func applyVMCleanupContext(parent context.Context, t vmCleanupTarget, r *vmCleanupRecipe, purge, quiet bool) error {
 	if err := r.check(); err != nil {
 		return err
 	}
@@ -312,7 +316,7 @@ func applyVMCleanup(t vmCleanupTarget, r *vmCleanupRecipe, purge bool) error {
 		return err
 	}
 	if t.vm.State != "stopped" {
-		if err := vmStep(context.Background(), t.vmTarget, "stop"); err != nil {
+		if err := vmStepWithOutput(parent, t.vmTarget, "stop", quiet); err != nil {
 			return err
 		}
 		happened("vm-stop", t.vm.ControlID, t.project+" / "+t.vm.Name+" (cleanup)")
@@ -340,7 +344,7 @@ func applyVMCleanup(t vmCleanupTarget, r *vmCleanupRecipe, purge bool) error {
 		t.vm.State = "stopped"
 	}
 	if err := r.remove(t.selector, func() error {
-		return waitCleanupAbsent(context.Background(), t, purge)
+		return waitCleanupAbsent(parent, t, purge)
 	}); err != nil {
 		return err
 	}

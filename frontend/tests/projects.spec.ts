@@ -185,3 +185,45 @@ test('unavailable Git status leaves working tree and upstream unknown and shows 
   await page.goto('/#/previews')
   await expect(page.getByText('Git status could not be collected.')).toBeVisible()
 })
+
+test('cleanup reviews the exact scope and invalidates destructive choices', async ({page}) => {
+  const reviews: any[] = [], actions: any[] = []
+  await page.route('**/api/cleanup-plan', route => {
+    const { cleanup } = route.request().postDataJSON()
+    reviews.push(cleanup)
+    return route.fulfill({ json: {
+      confirmation: 'plan-' + reviews.length,
+      targets: [
+        {kind:'preview', name:'atlas-search', action:cleanup.previews, outcome:'planned', reason:'live · 3 containers, 2 active'},
+        {kind:'vm', name:'atlas-lab', action:'keep', outcome:'kept', reason:'running · keep registration and disks'},
+        {kind:'secrets', name:'feature/search', action:'retire', outcome:'pending', reason:'Branch is checked out. Review again after Git releases it.'}
+      ]
+    }})
+  })
+  page.on('request', req => { if(req.url().endsWith('/api/action')) actions.push(req.postDataJSON()) })
+  const root = '/home/demo/Work/atlas'
+  await page.goto('/#/projects/'+encodeURIComponent(root)+'/worktrees?tree='+encodeURIComponent(root+'-review'))
+  const cleanup = page.getByRole('button',{name:'Clean up',exact:true})
+  await expect(cleanup).toHaveCount(0)
+  await page.getByRole('button',{name:'Sign in',exact:true}).click()
+  await page.getByLabel('Dashboard password').fill('demo-password')
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button',{name:'Sign in',exact:true}).click()
+  await cleanup.click()
+  const review = dialog.getByRole('button',{name:'Review cleanup'})
+  await review.click()
+  await expect(dialog).toContainText('Branch is checked out')
+  expect(reviews[0]).toMatchObject({branch:'feature/search',all:false,previews:'stop',vms:'keep',external:'keep',secrets:'retire'})
+  await dialog.getByLabel('Preview containers').click()
+  await page.getByRole('option',{name:'Remove with volumes'}).click()
+  await expect(dialog.getByRole('button',{name:'Apply cleanup'})).toHaveCount(0)
+  await review.click()
+  await expect(dialog).toContainText('including databases')
+  await page.setViewportSize({width:390,height:844})
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  expect(actions).toHaveLength(0)
+  await dialog.getByRole('button',{name:'Apply cleanup'}).click()
+  await expect(page.getByRole('dialog',{name:'Clean up resources'})).toHaveCount(0)
+  await expect(page.getByRole('dialog',{name:'Synthetic action'})).toContainText('Completed synthetic action')
+  expect(actions).toEqual([{action:'project-cleanup',worktree:root,cleanup:reviews[1],confirm:'plan-2'}])
+})

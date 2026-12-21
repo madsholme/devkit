@@ -8,6 +8,13 @@ also mentions reclaimable Docker data from 5 GB up) that opens a system monitor:
 per-container usage, top host processes and Docker disk use. Containers and processes
 are sampled only while it is open.
 
+After signing in, open a Git project and choose **Clean up**. A worktree detail
+page starts with its branch selected. For a branch that is no longer checked out,
+choose **One branch** and enter its exact name. Select **Review cleanup** to
+inspect [targets, defaults and pending work](projects.md#clean-up-a-branch-or-project).
+Changing any option clears the review. **Apply cleanup** runs the CLI as a job.
+Check the output for pending secret retirement even if other actions succeeded.
+
 Use **Settings → Compact layout** to reduce spacing in the header and inventory rows.
 The preference stays in this browser and works with any theme.
 

@@ -242,6 +242,9 @@ func safeSecretChildEnv(base []string, values map[string]string) []string {
 	return safe
 }
 func callSecretBroker(q secretRequest) (secretResponse, error) {
+	return callSecretBrokerContext(context.Background(), q)
+}
+func callSecretBrokerContext(ctx context.Context, q secretRequest) (secretResponse, error) {
 	out := secretResponse{}
 	body, e := json.Marshal(q)
 	if e != nil {
@@ -254,7 +257,12 @@ func callSecretBroker(q secretRequest) (secretResponse, error) {
 	if operatorSecretOperation(q.Operation) {
 		route = "operator"
 	}
-	resp, e := client.Post("http://localhost/"+route, "application/json", strings.NewReader(string(body)))
+	req, e := http.NewRequestWithContext(ctx, "POST", "http://localhost/"+route, strings.NewReader(string(body)))
+	if e != nil {
+		return out, e
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, e := client.Do(req)
 	if e != nil {
 		return out, fail("Secrets backend unavailable; start devkit-web and check vault status")
 	}

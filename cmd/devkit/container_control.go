@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -68,12 +69,15 @@ var containerStopRun = func(ctx context.Context, args []string) error {
 func stopContainer(target string) error { return controlContainer("stop", target) }
 
 func controlContainer(action, target string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
-	defer cancel()
 	resolve := resolveStopContainer
 	if action == "start" {
 		resolve = resolveStartContainer
 	}
+	return controlContainerWith(context.Background(), action, target, resolve, stdout)
+}
+func controlContainerWith(parent context.Context, action, target string, resolve func(context.Context, string) (container, error), out io.Writer) error {
+	ctx, cancel := context.WithTimeout(parent, 120*time.Second)
+	defer cancel()
 	c, err := resolve(ctx, target)
 	if err != nil {
 		return err
@@ -95,7 +99,7 @@ func controlContainer(action, target string) error {
 		return err
 	}
 	if (action == "stop" && !c.State.Running) || (action == "start" && c.State.Running) {
-		fmt.Fprintln(stdout, "Container is already in the requested state.")
+		fmt.Fprintln(out, "Container is already in the requested state.")
 		return nil
 	}
 	// Docker -1 disables the daemon's timeout/SIGKILL fallback. Killing a timed-out
@@ -116,7 +120,7 @@ func controlContainer(action, target string) error {
 		return fail("Container did not remain in the requested state; refresh before retrying.")
 	}
 	happened("container-"+action, c.ID, strings.TrimPrefix(c.Name, "/"))
-	fmt.Fprintln(stdout, "Container "+action+" completed; existing container and storage retained.")
+	fmt.Fprintln(out, "Container "+action+" completed; existing container and storage retained.")
 	return nil
 }
 

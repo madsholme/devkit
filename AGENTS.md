@@ -43,6 +43,8 @@ old names are dropped on purpose.
   unrelated containers retain stop-only authority.
   `vm_control.go` provides opt-in launcher/libvirt lifecycle adapters, stopped managed inventory,
   exact control resolution and a host-wide lifecycle lock. Plain mappings do not authorize adapters. `vm_shutdown.go` separately grants verified native stop-only capabilities to discovered QMP/libvirt instances.
+  `project_cleanup*.go` coordinates a fresh branch or repository review and confirmed CLI job.
+  Preserve exact Git, Docker, VM and broker evidence and explicit pending outcomes.
   `vm_cleanup.go` implements CLI-only exact-name/project QEMU cleanup, dry-run by default;
   stop adapters precede recipe removal, and opt-in `control.purge` owns data deletion.
   Stopped plain registrations may be removed; running plain mappings block cleanup.

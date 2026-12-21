@@ -21,6 +21,7 @@ import { projectInventories } from '../projects'
 import { projectLocation } from '../project-inventory'
 import { home, short, up, commitSubject } from '../format'
 import CheckoutRow from '../components/CheckoutRow.vue'
+import ProjectCleanup from '../components/ProjectCleanup.vue'
 import ProjectContainers from '../components/ProjectContainers.vue'
 const ProjectDocuments = defineAsyncComponent(() => import('../components/ProjectDocuments.vue'))
 import ProjectSecrets from '../components/ProjectSecrets.vue'
@@ -139,6 +140,13 @@ const summary = computed(() =>
           <p class="path">{{ home(project.path) }}</p>
         </div>
         <div class="heading-actions">
+          <ProjectCleanup
+            v-if="state.session.signed_in && project.main.git"
+            :key="JSON.stringify([project.path, treePath, tree?.branch])"
+            :root="project.main.path"
+            :branch="tree?.branch"
+            :branches="inventory.checkouts.map(t => t.branch).filter(Boolean)"
+          />
           <Badge variant="outline">{{
             project.main.git ? 'Git repository' : 'Project folder'
           }}</Badge

@@ -173,10 +173,11 @@ func gcQuietCommand(args ...string) error {
 }
 
 var gcSilentDestroy = func(path string) error {
-	return destroyPreviewWith(path, func(path string, args ...string) error {
-		dir := filepath.Dir(path)
-		return gcQuietCommand(append([]string{"docker", "compose", "--project-directory", dir, "-f", path, "-p", filepath.Base(dir)}, args...)...)
-	})
+	return destroyPreviewWith(path, quietComposeCleanup)
+}
+var quietComposeCleanup = func(path string, args ...string) error {
+	dir := filepath.Dir(path)
+	return gcQuietCommand(append([]string{"docker", "compose", "--project-directory", dir, "-f", path, "-p", filepath.Base(dir)}, args...)...)
 }
 var gcSilentUnshare = func(id string) error {
 	return unshareCleanupWith(id, io.Discard, func(container string) error { return gcQuietCommand("docker", "rm", "-f", container) })

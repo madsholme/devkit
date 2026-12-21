@@ -53,6 +53,9 @@ commands:
   projects [--json]   list discovered projects and linked checkouts
   containers [--json] list host containers and observed registration/capabilities
   context [--json]     inspect checkout, saved previews and runtime associations
+  project cleanup (--branch NAME | --all) [--previews stop|remove] [--vms keep|unregister]
+                  [--external keep|stop] [--secrets retire|keep] [--confirm PLAN] [--json]
+                       review this repository's resources, then apply an exact plan
   project validate [--runtime all|containers|vms | --vm TARGET] [--json]
                        validate a recipe without launching workloads
   rebuild [preview] [--yes] [--json]
@@ -183,7 +186,7 @@ func splitArgs(args []string, valued, switches map[string]bool) (positional []st
 func dispatch(args []string) (int, error) {
 	code, err := dispatchCommand(args)
 	if code == 2 && err != nil && len(args) > 0 {
-		reportCommand := args[0] == "history" || args[0] == "shares" || args[0] == "gc" || args[0] == "check" || args[0] == "resources" || args[0] == "projects" || args[0] == "containers" || args[0] == "context" || args[0] == "rebuild" || args[0] == "doctor" || args[0] == "ls" || args[0] == "restart" || (args[0] == "project" && len(args) > 1 && args[1] == "validate")
+		reportCommand := args[0] == "history" || args[0] == "shares" || args[0] == "gc" || args[0] == "check" || args[0] == "resources" || args[0] == "projects" || args[0] == "containers" || args[0] == "context" || args[0] == "rebuild" || args[0] == "doctor" || args[0] == "ls" || args[0] == "restart" || (args[0] == "project" && len(args) > 1 && (args[1] == "validate" || args[1] == "cleanup"))
 		for _, arg := range args {
 			if reportCommand && arg == "--json" {
 				r := newReport(args[0], nil)
@@ -249,6 +252,9 @@ func dispatchCommand(args []string) (int, error) {
 	case "docs":
 		return documentsCLI(rest)
 	case "project":
+		if len(rest) > 0 && rest[0] == "cleanup" {
+			return projectCleanupCLI(rest[1:])
+		}
 		if len(rest) > 0 && rest[0] == "validate" {
 			return projectValidateCLI(rest[1:])
 		}

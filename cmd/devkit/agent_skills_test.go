@@ -553,3 +553,34 @@ func TestAntigravitySkillSelection(t *testing.T) {
 		t.Fatal(status, err)
 	}
 }
+
+func TestCleanupWorkflowDistributed(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if _, err := managedAgentSkills("install"); err != nil {
+		t.Fatal(err)
+	}
+	for _, client := range skillClients {
+		for skill, required := range map[string][]string{
+			"devkit-projects": {"outside", "projects_dir", "git worktree list --porcelain", "devkit project cleanup --branch", "--all", "--confirm", "--vms", "--external", "--previews", "pending"},
+			"devkit-previews": {"devkit project cleanup", "devkit-projects", "projects_dir"},
+			"devkit-vms":      {"devkit project cleanup", "--vms", "--purge"},
+			"devkit-secrets":  {"devkit project cleanup", "devkit secrets cleanup retire", "--confirm"},
+		} {
+			content, err := os.ReadFile(filepath.Join(home, client.folder, "skills", skill, "SKILL.md"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, text := range required {
+				if !strings.Contains(string(content), text) {
+					t.Errorf("%s %s misses %q", client.name, skill, text)
+				}
+			}
+		}
+	}
+	for _, text := range []string{"projects_dir", "devkit project cleanup", "devkit-vms", "devkit-secrets"} {
+		if !strings.Contains(projectsInstructionBody, text) {
+			t.Errorf("missing project instruction %q", text)
+		}
+	}
+}

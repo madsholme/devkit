@@ -106,7 +106,7 @@ func newHandlerWithActions(actions *actionHandler) (http.Handler, error) {
 	inventory.Store(newDashboardReads())
 	actions.jobs.after = func(p plannedAction) {
 		inventory.Store(newDashboardReads())
-		if p.target == "vm lifecycle" {
+		if p.target == "vm lifecycle" || (len(p.args) > 1 && p.args[0] == "project" && p.args[1] == "cleanup") {
 			vms.invalidate()
 		}
 	}
@@ -247,7 +247,7 @@ func newActionHandler() *actionHandler {
 
 func (h *actionHandler) handles(path string) bool {
 	switch path {
-	case "/api/session", "/api/login", "/api/logout", "/api/action", "/api/job", "/api/pair":
+	case "/api/session", "/api/login", "/api/logout", "/api/action", "/api/cleanup-plan", "/api/job", "/api/pair":
 		return true
 	}
 	return false
@@ -337,13 +337,27 @@ func (h *actionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/api/logout":
 		setSessionCookie(w, r, "", -1)
 		sendJSON(w, map[string]any{"signed_in": false})
-	case "/api/action":
+	case "/api/action", "/api/cleanup-plan":
 		if !signedIn(r) {
 			sendError(w, http.StatusUnauthorized, "Sign in first.")
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), dashboardReadLimit)
 		defer cancel()
+		if r.URL.Path == "/api/cleanup-plan" {
+			p, err := dashboardCleanupPlan(ctx, body.actionRequest)
+			switch {
+			case ctx.Err() != nil:
+				sendError(w, http.StatusRequestTimeout, "Cleanup discovery timed out.")
+			case !signedIn(r):
+				sendError(w, http.StatusUnauthorized, "Sign in first.")
+			case err != nil:
+				sendError(w, http.StatusBadRequest, err.Error())
+			default:
+				sendJSON(w, p)
+			}
+			return
+		}
 		plan, err := planActionContext(ctx, body.actionRequest)
 		if ctx.Err() != nil {
 			sendError(w, http.StatusRequestTimeout, "Action discovery timed out.")

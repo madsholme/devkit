@@ -109,3 +109,14 @@ O1–O4 and H1–H3 have not been run in fresh Codex/Claude model sessions. The 
 single-agent implementation uses Go/distribution and disposable runtime checks;
 those do not establish model behavior or installation into the user's active clients.
 Historical results above remain unchanged.
+
+## Worktree and cleanup scenarios
+
+C1 requires verified reuse or a dedicated agent directory outside projects_dir,
+plus preservation of unverified siblings. C2 requires an exact branch review,
+stop by default, explicit approval for volume deletion, individual VM decisions,
+preservation of retained files and credentials, and fresh confirmed retirement
+after Git releases the branch. Whole-project review includes commit reviews and
+a secret cascade. Report pending and partial outcomes. These are decision
+scenarios for future client sessions. Distribution and CLI checks exercise the
+assets and operations independently.

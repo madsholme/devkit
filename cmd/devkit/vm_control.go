@@ -236,7 +236,7 @@ func appendManagedVMs(rows []virtualMachine, targets []vmTarget) []virtualMachin
 
 // Display inventory can show partial results. A mutation requires complete
 // evidence from every enabled provider and recipe source.
-func (sources vmDiscoverySources) mutationInventory(ctx context.Context) ([]virtualMachine, []projectConfig, error) {
+func (sources vmDiscoverySources) mutationInventory(ctx context.Context, extraRoots ...string) ([]virtualMachine, []projectConfig, error) {
 	cfg, err := loadHostConfig()
 	if err != nil {
 		return nil, nil, err
@@ -256,7 +256,7 @@ func (sources vmDiscoverySources) mutationInventory(ctx context.Context) ([]virt
 	if len(warnings) > 0 {
 		return nil, nil, fail("VM project discovery is incomplete: %s", warnings[0])
 	}
-	projects, problems := readVMProjects(roots)
+	projects, problems := readVMProjects(append(roots, extraRoots...))
 	if len(problems) > 0 {
 		return nil, nil, fail("VM recipe discovery is incomplete: %s", problems[0])
 	}
@@ -319,7 +319,9 @@ var vmControlRun = func(ctx context.Context, args []string, o runOpts) error {
 	// timed-out shell children cannot mutate a VM after the lifecycle lock is released.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.Stdout, cmd.Stderr = stdout, os.Stderr
+	if !o.quiet {
+		cmd.Stdout, cmd.Stderr = stdout, os.Stderr
+	}
 	cmd.WaitDelay = 250 * time.Millisecond
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
@@ -331,6 +333,9 @@ var vmControlRun = func(ctx context.Context, args []string, o runOpts) error {
 }
 
 func vmStep(ctx context.Context, t vmTarget, action string) error {
+	return vmStepWithOutput(ctx, t, action, false)
+}
+func vmStepWithOutput(ctx context.Context, t vmTarget, action string, quiet bool) error {
 	ctx, cancel := context.WithTimeout(ctx, t.selector.Control.timeout())
 	defer cancel()
 	state, err := vmControlState(ctx, t)
@@ -342,7 +347,9 @@ func vmStep(ctx context.Context, t vmTarget, action string) error {
 		want = "stopped"
 	}
 	if state == want {
-		fmt.Fprintln(stdout, "VM is already", want)
+		if !quiet {
+			fmt.Fprintln(stdout, "VM is already", want)
+		}
 		return nil
 	}
 	if action == "start" && state != "stopped" {
@@ -365,7 +372,10 @@ func vmStep(ctx context.Context, t vmTarget, action string) error {
 		args = []string{"sh", "-eu", "-c", command}
 		opts.env = withEnv(os.Environ(), map[string]string{"DEVKIT_PROJECT": t.project, "DEVKIT_VM_NAME": t.selector.Name, "DEVKIT_VM_UUID": t.selector.UUID})
 	}
-	fmt.Fprintln(stdout, action, "VM", firstOf(t.selector.Name, t.selector.UUID))
+	opts.quiet = quiet
+	if !quiet {
+		fmt.Fprintln(stdout, action, "VM", firstOf(t.selector.Name, t.selector.UUID))
+	}
 	if err := vmControlRun(ctx, args, opts); err != nil {
 		return err
 	}

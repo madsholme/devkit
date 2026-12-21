@@ -70,6 +70,16 @@ acceptance criteria and the distinction between distribution and live agent chec
 See [Previews](previews.md), [Project recipes](projects.md), [Host setup](setup.md),
 and [Development secrets](secrets.md) for the command and configuration contracts.
 
+## Worktree placement and cleanup
+
+The projects skill directs agents to keep new worktrees and archives outside
+`projects_dir` and to [review cleanup](projects.md#clean-up-a-branch-or-project)
+before Git releases a checkout. Agents ask which VMs to save, verify all selected
+containers and finish pending secret retirement after Git releases the branch.
+Refresh managed skills on each client and project blocks in existing checkouts
+using the installation commands above. Existing paths and harness settings stay
+unchanged.
+
 ## Structured operations for all clients
 
 The project, preview, VM and troubleshooting skills now prefer `project validate`,

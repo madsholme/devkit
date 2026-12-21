@@ -210,6 +210,30 @@ with socket.socket(socket.AF_UNIX) as s:
             assert hashlib.sha256(disk.read_bytes()).hexdigest() == original
             assert other_disk.read_bytes() == b'other retained disk'
 
+            # Authenticated coordinated cleanup must reach the same CLI and
+            # retain files for both active and stopped registrations.
+            subprocess.run(['git', 'init', '-q', '-b', 'main'], cwd=root, env=env, check=True)
+            recipe_path.write_text(json.dumps(recipe))
+            run('up', '--vm', name)
+            payload = {'action': 'project-cleanup', 'worktree': str(root),
+                       'cleanup': {'branch': 'main', 'vms': 'unregister'}}
+            plan = request('/api/cleanup-plan', payload)
+            assert len(plan['targets']) == 2 and vm()['state'] == 'running', plan
+            assert 'stop.py' not in json.dumps(plan)
+            payload['confirm'] = plan['confirmation']
+            job = request('/api/action', payload)
+            for _ in range(240):
+                result = request('/api/job?id=' + job['id'])
+                if result['done']:
+                    assert result['ok'] and 'stop.py' not in result['output'], result
+                    break
+                time.sleep(.05)
+            else:
+                raise AssertionError('coordinated cleanup job did not finish')
+            assert registered() == []
+            assert hashlib.sha256(disk.read_bytes()).hexdigest() == original
+            assert other_disk.read_bytes() == b'other retained disk'
+
             # Purge is explicit, follows successful stop, and removes only fixture files.
             first_entry['control']['purge'] = 'rm -- guest.qcow2'
             second_entry['control']['purge'] = 'rm -- other.qcow2'
@@ -236,7 +260,9 @@ with socket.socket(socket.AF_UNIX) as s:
             run('cleanup', '--project', 'vm-lifecycle-test', '--purge', '--yes')
             assert registered() == [] and not disk.exists() and not other_disk.exists()
             events = [json.loads(line) for line in (root / 'history.jsonl').read_text().splitlines()]
-            assert sum(e['action'] == 'vm-cleanup' and e['ok'] for e in events) == 5
+            cleaned = [e for e in events if e['action'] == 'vm-cleanup' and e['ok']]
+            assert sum(e['by'] == 'cli' for e in cleaned) == 5
+            assert sum(e['by'] == 'dashboard' for e in cleaned) == 2
             assert sum(e['action'] == 'vm-purge' and e['ok'] for e in events) == 2
             assert any(e['action'] == 'vm-cleanup' and not e['ok'] for e in events)
             print('PASS: named/project cleanup, delayed replacement guard, no-op dry runs, retained disk hashes, explicit purge, partial failure/retry, removed inventory and cleanup history')

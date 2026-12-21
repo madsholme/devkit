@@ -1,6 +1,6 @@
 ---
 name: devkit-secrets
-description: Use when generating or saving development credentials, running commands that need secrets, retiring a Devkit secret scope, or integrating an external application with Devkit's secrets API or managed OpenBao.
+description: Use when generating or saving development credentials, cleaning up branches, projects or worktrees, retiring secret scopes, or integrating external applications with Devkit secrets or OpenBao.
 ---
 
 # Devkit secrets
@@ -60,6 +60,23 @@ The child receives effective values by environment. Do not use environment-dumpi
 `history KEY` shows metadata. `delete KEY --scope worktree` and resource retirement return a preview and confirmation token. Show the affected scope/keys and obtain authorization for destructive changes unless already explicitly authorized. `restore` recovers stored values; it does not recreate Git resources or reset a remote password. Permanent purge cannot be undone from the live vault.
 
 Retention is configurable: branch/worktree/project durations or `never`, with a global automatic-off option. Never assume a password expires after seven days. Do not change cleanup settings, enable overdue purging, manage OpenBao, or import operator credentials as part of a routine project task. When sealed/unavailable, report it and ask the human to unseal; never fall back to plaintext storage.
+
+## Finish cleanup after Git releases a branch
+
+For branch or whole-project cleanup follow devkit-projects and use
+`devkit project cleanup`. Record registered IDs before Git work. A branch
+retires only its owned values. A project cascades to its branches and worktrees.
+Any checked-out affected branch leaves retirement pending. Once Git releases
+it, review the original scope from a surviving registered checkout, then
+confirm the new plan. Never retire a parent to work around a blocked child.
+
+Worktree scopes are independent. If the task also retires a worktree, use
+its verified ID, never a path guess. For a remaining authorized scope inspect
+`devkit secrets cleanup preview RESOURCE_ID`, then `devkit secrets cleanup retire RESOURCE_ID`.
+Review the latter's impact and repeat **retire** with its own `--confirm PREVIEW_ID`.
+Verify retired state in `devkit secrets cleanup status --json`. A changed
+confirmation, interrupted journal, sealed vault or uncertain identity requires
+review. Do not purge, enable automatic cleanup or expose any values.
 
 ## External applications
 

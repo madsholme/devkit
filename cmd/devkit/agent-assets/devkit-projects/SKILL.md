@@ -1,6 +1,6 @@
 ---
 name: devkit-projects
-description: Use when creating a Devkit project, onboarding an existing app, adapting devkit.json or legacy devbox.json and live/review Compose recipes, or registering an existing Compose stack with Devkit.
+description: Use when placing Git worktrees, cleaning up branches or whole projects, creating or onboarding a Devkit project, adapting devkit.json/devbox.json or Compose recipes, or registering an existing stack.
 ---
 
 # Devkit projects
@@ -8,6 +8,51 @@ description: Use when creating a Devkit project, onboarding an existing app, ada
 Choose the workflow from the existing state: create a new project, adapt an existing
 checkout for isolated previews, or register a running Compose stack in place.
 Registration and preview creation have different storage and lifecycle contracts.
+
+## Place worktrees outside the projects directory
+
+Before creating an authorized checkout, inspect `git worktree list --porcelain`
+and `devkit projects --json` (data.directory is the configured `projects_dir`).
+Reuse the right existing checkout. For a new linked worktree use the agent’s
+dedicated worktree directory **outside** the resolved projects root, for example
+`~/.codex/worktrees/<unique-task>/<repo>` for Codex. Verify the destination
+and its real parent before creation. Keep task archives and scratch folders
+outside that root too. Never create a sibling project, clone, or placeholder
+for a branch. If the harness forces a conflicting location, resolve it with
+the user. Verify the common Git directory and registration afterward.
+Existing sibling folders may hold independent work or VM data. Never move,
+merge, hide or delete them based on naming.
+
+## Clean up a branch or project
+
+1. From a verified checkout run `git worktree list --porcelain`, `devkit context --json`,
+   `devkit containers --json` and `devkit vms --json`. Capture exact worktree,
+   branch and project secret IDs with `devkit secrets context --json` when enrolled.
+   Inspect registrations before removing any checkout. Check VM disks, launchers
+   and credentials that must survive. Do not equate absence with removal.
+2. Run `devkit project cleanup --branch NAME --json` for one exact branch or
+   `devkit project cleanup --all --json` for the whole Git project. Never
+   broaden branch scope to resolve a blocker. Review every planned, kept and
+   pending target, including stopped services and commit reviews. Use
+   devkit-previews for retained reviews and exact share/ownership blockers.
+3. Unless already specified, ask which VMs to save and whether to stop previews
+   or remove their data. Default to `--previews stop --vms keep --external keep`.
+   Only use `--previews remove` with authorization to delete disposable volumes
+   including databases. `--external stop` gracefully stops registered stacks.
+   With devkit-vms, `--vms unregister` stops and unregisters the selected batch
+   and retains disks. For mixed VM decisions keep the batch and use individual
+   VM dry runs. Never remove a checkout containing retained guest files.
+4. Include `--secrets retire` (default) for retirement under the current policy.
+   Use `--secrets keep` when preservation is intended or required by a saved VM.
+   Review the effects and obtain any missing authority. Rerun the dry run with
+   the chosen options, then repeat those exact options with `--confirm PLAN`
+   using data.confirmation. No token means nothing is ready to apply.
+5. Preserve partial results. After separately authorized Git work releases the
+   branch, review the original exact scope again and finish pending retirement
+   with devkit-secrets. Do this before deleting the registered project root.
+   Never change Git just to bypass a hold. Verify containers, registrations
+   and `devkit secrets cleanup status --json`. Report retained, pending, failed
+   and unattempted targets explicitly. Do not replay completed changes.
 
 ## Establish the project
 

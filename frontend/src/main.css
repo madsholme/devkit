@@ -1072,6 +1072,7 @@
     margin-top: 0;
     margin-bottom: 1.75rem;
   }
+  .project-heading .heading-actions { flex-wrap: wrap; }
   .project-heading .path {
     overflow-wrap: anywhere;
   }

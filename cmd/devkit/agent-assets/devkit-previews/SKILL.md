@@ -1,12 +1,18 @@
 ---
 name: devkit-previews
-description: Use when developing, testing, reviewing, starting, stopping, rebuilding, sharing or cleaning up an application's devkit preview, including devkit live, exec, review and preview lifecycle commands.
+description: Use when developing, testing, reviewing, starting, stopping, rebuilding, sharing or cleaning up Devkit previews, branches or projects.
 ---
 
 # Devkit previews
 
 Operate on the intended checkout and preview. Preserve its data and report the
 actual runtime, URL and commit that were verified.
+
+For worktree placement and branch or project cleanup, use devkit-projects.
+Keep new agent worktrees and archives outside `projects_dir`. Start with
+`devkit project cleanup --branch NAME --json` or the explicit whole-project
+`--all` scope. Stopping retains exited containers. Removal deletes data.
+Preview GC alone cannot clean up registered guests or retire secrets.
 
 ## Establish the target
 

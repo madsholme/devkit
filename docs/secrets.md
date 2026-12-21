@@ -108,6 +108,11 @@ Legacy single-value entries and registry schema 1 remain readable. The first log
 
 ## Cleanup is configurable
 
+[Coordinated cleanup](projects.md#clean-up-a-branch-or-project) requests
+retirement through the same broker. It keeps checked-out branches pending and
+never purges credentials. Recheck the exact scope after Git releases the branch.
+Use `--secrets keep` to preserve credentials needed by a retained guest.
+
 Defaults: branch 7 days, worktree 7 days, project 30 days, automatic cleanup enabled. Each retention accepts a positive duration from 1 hour through 36,500 days, or `never`.
 
 ```sh

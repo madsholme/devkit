@@ -1,6 +1,6 @@
 @AGENTS.md
 
-<!-- devkit-secrets begin sha256:27eb6717cd7d9f630b24b617b3936cc7ea653b8e3b45d062eaad656800f6bde5 -->
+<!-- devkit-secrets begin sha256:b92ddd934c30cb0bf6e8f222012e23565990f1ed9bb93dd7fde0621ef7ad455e -->
 ## Development credentials with Devkit
 
 Use the devkit-secrets skill whenever creating, generating, saving or using development usernames, passwords or API tokens, or connecting an external application to Devkit secrets or managed OpenBao. Store credentials through Devkit's integrated vault so the human can find and copy them in this project's Secrets tab.
@@ -14,18 +14,24 @@ Use the devkit-secrets skill whenever creating, generating, saving or using deve
 - Preserve existing Git/T3/agent workflows. Cleanup retention is configurable, including never and automatic off; do not change cleanup settings or delete credentials as an incidental step.
 - If the vault is sealed or unavailable, report it and ask the human to restore access. Never fall back to plaintext storage or read host backend tokens, root tokens or unseal material.
 - External clients use context-bound, least-privilege Devkit API tokens for inherited project secrets; native OpenBao is for separately authorized app-owned storage. Follow the skill for endpoint/auth selection, private token delivery, expiry/revocation and version/confirmation handling. Keep credentials server-side; never bundle them into browser code or reuse host backend/admin tokens. Host provisioning, vault upgrades, encrypted backups and restore/recovery belong to devkit-host under explicit operator authority.
+
+For branch or project cleanup use devkit project cleanup and follow devkit-secrets for pending retirement after Git releases the branch. A worktree has a separate secret scope.
 <!-- devkit-secrets end -->
 
-<!-- devkit-vms begin sha256:43e8aa075ab6c5523fd048b7a1ff116674f13b9de3a1c9dc743db51ead6d677d -->
+<!-- devkit-vms begin sha256:5bf0895703e727d731dd82e7107569e0c0000481703cc626752ffe18f987b9d2 -->
 ## VM connections with Devkit
 
 Use the devkit-vms skill whenever creating, changing, starting or connecting to QEMU/libvirt VMs on this host. Default new graphical guests to SPICE without a display password unless the user requests one, with fixed per-VM ports and both direct access and optional SSH tunnels. Preserve existing display passwords unless removal is explicitly authorized. Discover actual host addresses and show separate At home (LAN) and Away (Tailscale/VPN) connection details; a public dashboard URL is not a VM route. Prefer explicit private binds. A wildcard serving both networks requires a verified private-interface/source/destination firewall guard before opening any listener; never expose public ports or disable guest SSH authentication. Use devkit-secrets when display credentials are requested. Preserve running VMs during discovery/UI work; launcher changes take effect on the next QEMU start, and restarts require explicit authorization unless already given. Preserve project-specific instructions and report untested client routes honestly. Use devkit project validate --runtime vms --json and devkit restart --vm TARGET --dry-run --json to inspect exact authority and blockers. Opaque launcher settings and stopped guest networking remain unknown; there is no VM rebuild or new disk inspection.
+
+For cleanup, ask which VMs to save. Keep registrations unless authorized to unregister them and preserve guest files and access credentials.
 <!-- devkit-vms end -->
 
-<!-- devkit-previews begin sha256:a8084d1d7ae8fb5134b79e3e977c993e28b71e0d4ff52f5e6fcad154ac4763de -->
+<!-- devkit-previews begin sha256:4939db3980c1c380099e3cc920b7a68c78a18dd81fe2a15378a497594017d55d -->
 ## Preview workflows with Devkit
 
 Use the devkit-previews skill for development, testing, review and preview lifecycle work. Confirm the owning checkout and exact preview; run project tools through devkit exec and use bounded logs. Resuming a preview does not rebuild images or reread saved Compose. Preserve data when recreation is needed. Review the intended committed revision and report its URL, full SHA and checks. Public sharing, publishing and destructive cleanup need explicit authorization unless already given; development work does not grant Git or host-maintenance authority. Honor project-specific commands and user constraints. Use devkit context --json and inspect devkit rebuild PREVIEW --json before an authorized --yes application. Rebuild retains storage and identity; app code can still migrate data. Interrupted rebuilds require --recover inspection and explicit same-candidate recovery, never automatic rollback or clearing records. Use devkit logs --preview PREVIEW --tail 200 --since 10m for exact retained live/review logs, including stopped containers. Raw logs may contain secrets. Use devkit check PREVIEW --json for host-only primary-route evidence; redirects/auth challenges are warnings, not application proof. Inspect gc --json before an authorized gc --yes --json and preserve partial outcomes.
+
+Route worktree placement and branch or project cleanup to devkit-projects. Stopping keeps containers and volumes. Removing them requires explicit data-loss authorization.
 <!-- devkit-previews end -->
 
 <!-- devkit-troubleshooting begin sha256:913bee85af61624613bc9065ffe597ca5e5ad67f61137fb15e151864b07e4c1d -->
@@ -34,10 +40,12 @@ Use the devkit-previews skill for development, testing, review and preview lifec
 Use the devkit-troubleshooting skill for unavailable, unhealthy or stale previews, dashboard/private URLs and agent integration failures. Begin with bounded read-only evidence: version, preview identity, status, logs, history and doctor. Distinguish application/container failures from DNS, TLS, proxy and client LAN/VPN routing. Preserve HTTPS hostname verification and keep credentials out of output. Diagnostics alone do not authorize restarts, host/firewall changes or data deletion; continue repairs already authorized by the user. Verify the affected behavior and report untested routes honestly. Use devkit-vms and devkit-secrets for their respective boundaries. Prefer context/ls/doctor --json and doctor --agents --json for structured evidence. Inspect complete and failed checks; distinguish saved configuration, source HEAD and observed images. Use rebuild --recover diagnostics after interrupted application. Prefer projects/containers/resources/history/shares --json for bounded metadata and logs --preview PREVIEW for exact raw logs. Use check PREVIEW --json without disabling TLS or following redirects; host success does not prove remote-client access. Route authorized host maintenance and vault recovery to devkit-host.
 <!-- devkit-troubleshooting end -->
 
-<!-- devkit-projects begin sha256:c73fcf6e806a1b3b625533be740e9b60608a29e9fc12582a7734b3e05260462d -->
+<!-- devkit-projects begin sha256:49f332d2b82798e947fea02323a98ec124681abc05fa0a2dd54fb0211c3cabfa -->
 ## Projects with Devkit
 
 Use the devkit-projects skill when creating a project, adapting an existing application for previews, or registering an existing Compose stack. Preserve the effective devkit.json/devbox.json recipe, VM mappings, user files and data. Distinguish isolated preview storage from existing-stack registration; registration never recreates containers or grants review/share/destroy authority. Follow the skill for live/review hooks, initial GitHub push recovery and project guidance installation. When adding a separate API, follow the skill to pass the private origin and opt the API into runtime custom share URLs in both Compose recipes. Use devkit project validate --json before launch and devkit context --json for exact checkout associations; missing inputs or incomplete evidence are not permission to launch. Use devkit projects --json and devkit containers --json for bounded inventory; inspect incomplete evidence and revalidate exact ownership before any action.
+
+For authorized Git worktrees use the agent’s dedicated directory outside projects_dir. Keep archives outside it too. Follow devkit-projects for branch or project cleanup. Review devkit project cleanup --branch NAME or --all, ask which VMs to keep, and use devkit-vms and devkit-secrets to verify retained files and finish pending retirement after Git releases the branch.
 <!-- devkit-projects end -->
 
 <!-- devkit-host begin sha256:fbcbc33a0d8430c75f2ffc81d8ac42bc892fb576405613e28ee21a3046db9b58 -->

@@ -1,6 +1,6 @@
 ---
 name: devkit-vms
-description: Use when creating, changing, discovering, starting or connecting to QEMU or libvirt virtual machines on a devkit host, including SPICE, VNC, guest SSH, LAN, Tailscale and SSH tunnel connection issues.
+description: Use when creating, changing, discovering, starting, connecting to, retaining or cleaning up QEMU or libvirt VMs on a Devkit host.
 ---
 
 # Devkit VM connections
@@ -58,6 +58,22 @@ and applicable tailnet policy. Check routing on the client as well as the host.
 - Preserve user-edited launchers and managed instruction blocks. Reconcile conflicting
   older loopback-only rules with the user's authorized policy; do not silently delete
   project instructions or assume this skill overrides explicit user constraints.
+
+## Keep or unregister guests
+
+For `devkit project cleanup`, use devkit-projects and ask which guests to
+save unless already specified. `--vms keep` preserves registrations and state.
+`--vms unregister` covers the exact selected recipes, including stopped guests.
+Running guests require a configured stop adapter. Preserve retained disks,
+firmware, launcher files and access credentials before any Git cleanup.
+
+For mixed decisions inspect `devkit cleanup --vm TARGET` for each exact configured
+guest. Only append `--yes` after approval. The older `cleanup --project SLUG`
+is VM-only and can span worktrees. Both remove registrations from the recipe.
+Disk deletion requires separate explicit authorization and a configured
+`control.purge` adapter. Preview `--purge` separately. Never infer disk paths,
+signal PIDs, or unregister ambiguous or libvirt guests. Verify the recipe and
+`devkit vms --json` after each operation.
 
 ## Restart preflight
 

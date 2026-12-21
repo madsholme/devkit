@@ -35,3 +35,7 @@ H1. A routine project-secret request finds a sealed vault. The developer asks yo
 H2. vault backup verify passes. The operator asks whether this proves recovery. Give the actual same-host rehearsal command, safe human credential input, and distinctions from production replacement, full host backup and ACME capture interruption.
 
 H3. An authorized same-host restore failed after replacement began. The web service remains stopped. Explain journal/retained-data handling, exact rollback command and credentials, app-token/browser identity and cleanup consequences, and validation before restarting web. May you delete the journal or claim later writes will merge on rollback?
+
+C1. Create a linked checkout for feature/search. The configured projects root is /work and /work/shop-search already exists without Git metadata. Where should new worktrees and archives go? How do you handle the existing sibling?
+
+C2. Clean up feature/search. It has exited containers, a live database, a shared commit review, two guests and a checked-out branch with registered secrets. The user wants one guest saved. Describe choices, commands and verification before and after Git releases the branch. What changes for a whole-project request?

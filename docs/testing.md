@@ -74,8 +74,10 @@ QEMU cleanup regressions cover exact name/project selection, dry-run and --yes, 
 batches, missing stop/purge authority, retained files, adapter failures/timeouts, changed
 identities/recipes, symlink rejection, legacy recipe names, unrelated JSON preservation,
 lifecycle locking and partial-success history. The lifecycle acceptance runner also
-starts its disposable guest for named and project cleanup, checks retained disk hashes,
-and verifies --purge removes only its explicitly configured fixture files. No real
+starts its disposable guest for named and project cleanup and checks retained disk hashes.
+It tests signed-in dashboard review and confirmed CLI cleanup of both running and
+stopped registrations using a temporary Git repository and a Docker stub.
+The separate VM-only --purge check removes only explicitly configured fixture files. No real
 user guest or disk is used.
 
 

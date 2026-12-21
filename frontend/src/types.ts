@@ -215,6 +215,7 @@ export interface ContainerDetails {
   env: { name: string; value: string }[]
 }
 export interface ActionRequest {
+  cleanup?: { all: boolean; branch: string; previews: string; vms: string; external: string; secrets: string }
   name?: string
   remote?: string
   agent_notes?: string
