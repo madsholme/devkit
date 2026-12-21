@@ -12,16 +12,17 @@ import { inventoryGroups, matchesInventory, groupSummary, type InventoryRow, typ
 const props = defineProps<{ section: InventorySection; rows?: T[] }>()
 const query = defineModel<string>({ required: true })
 const resource = computed(() => ({
-  containers: 'container', vms: 'virtual machine', previews: 'preview', worktrees: 'worktree',
+  containers: 'container', vms: 'virtual machine', previews: 'preview', worktrees: 'worktree', history: 'event',
 } as const)[props.section])
-const title = computed(() => props.section === 'vms' ? 'VM' :
+const title = computed(() => props.section === 'vms' ? 'VM' : props.section === 'history' ? 'History' :
   resource.value[0].toUpperCase() + resource.value.slice(1))
 const placeholder = computed(() => {
+  if (props.section === 'history') return webuiV2 ? 'Search history' : 'Filter by preview, action or initiator…'
   if (webuiV2) return 'Search ' + resource.value + 's'
   if (props.section === 'previews') return 'Find a preview or branch…'
   return props.section === 'vms' ? 'Filter by VM or project…' : 'Find a container or image…'
 })
-const project = ref('')
+const project = defineModel<string>('project', { default: '' })
 const status = defineModel<string>('status', { default: '' })
 const kind = defineModel<string>('kind', { default: '' })
 const sharing = ref('')
@@ -88,7 +89,14 @@ function resetFilters() {
         { value: 'review', label: 'Review' },
       ]"
     />
-    <FilterSelect v-if="section === 'worktrees'" v-model="status" label="Worktree status"
+    <FilterSelect v-if="section === 'history'" v-model="status" label="Outcome"
+      :options="[
+        { value: '', label: 'All outcomes' },
+        { value: 'failed', label: 'Failures only' },
+        { value: 'done', label: 'Successful only' },
+      ]"
+    />
+    <FilterSelect v-else-if="section === 'worktrees'" v-model="status" label="Worktree status"
       :options="[
         { value: '', label: 'Any status' },
         { value: 'changed', label: 'With changes' },
@@ -134,6 +142,15 @@ function resetFilters() {
         { value: 'without', label: 'No previews' },
       ]"
     />
+    <FilterSelect v-else-if="section === 'history' && webuiV2" v-model="kind" label="Initiated by"
+      :options="[
+        { value: '', label: 'All initiators' },
+        { value: 'cli', label: 'CLI' },
+        { value: 'dashboard', label: 'Dashboard' },
+        { value: 'auto', label: 'Automatic' },
+        { value: 'other', label: 'Other' },
+      ]"
+    />
   </InventoryToolbar>
   <slot name="notice" />
   <section v-for="group in groups" :key="group.key" :aria-label="group.label || undefined"
@@ -147,8 +164,8 @@ function resetFilters() {
           <span>{{ group.summary }}</span>
         </button>
       </h2>
-      <RouterLink v-if="group.path" :to="projectLocation(group.path, section === 'previews' ? 'worktrees' : section)"
-        :aria-label="'Open ' + group.label + ' ' + resource + 's'" :title="group.path">
+      <RouterLink v-if="group.path" :to="projectLocation(group.path, section === 'previews' ? 'worktrees' : section === 'history' ? 'overview' : section)"
+        :aria-label="'Open ' + group.label + ' ' + (section === 'history' ? 'overview' : resource + 's')" :title="group.path">
         <span>Open project</span><ArrowUpRight :size="17" />
       </RouterLink>
     </header>

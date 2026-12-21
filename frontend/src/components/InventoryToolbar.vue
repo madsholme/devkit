@@ -5,7 +5,7 @@ import { Input } from '@madsholme/ui/input'
 import { Button } from '@madsholme/ui/button'
 
 defineProps<{
-  resource: 'project' | 'preview' | 'container' | 'virtual machine' | 'worktree'
+  resource: 'project' | 'preview' | 'container' | 'virtual machine' | 'worktree' | 'event'
   placeholder: string
   shown: number
   total?: number
@@ -16,13 +16,13 @@ const query = defineModel<string>({ required: true })
 </script>
 
 <template>
-  <div class="workspace-toolbar" :class="{ 'inventory-toolbar': webuiV2 || resource !== 'virtual machine' }">
+  <div class="workspace-toolbar" :class="{ 'inventory-toolbar': webuiV2 || resource !== 'virtual machine' && resource !== 'event' }">
     <div class="search-field">
       <Search :size="16" />
       <Input
         :id="resource === 'virtual machine' ? 'vm-search' : `${resource}-search`"
         v-model="query"
-        :aria-label="`Filter ${resource}s`"
+        :aria-label="resource === 'event' ? 'Filter history' : `Filter ${resource}s`"
         :placeholder="placeholder"
         @keydown.esc="query = ''"
       />
@@ -30,7 +30,7 @@ const query = defineModel<string>({ required: true })
     </div>
     <slot />
     <span v-if="!webuiV2 && resource === 'virtual machine'" class="result-count">{{ shown }} virtual machines</span>
-    <div v-else class="inventory-results">
+    <div v-else-if="webuiV2 || resource !== 'event'" class="inventory-results">
       <span class="result-count" role="status">
         <template v-if="total != null">
           <strong>{{ shown }}</strong><template v-if="filtered"> of {{ total }}</template>

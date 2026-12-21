@@ -294,7 +294,6 @@ html.webui-v2:not([data-theme]):not(.dark) {
   .webui-v2 .history-inventory tr:not(.group-row) {
     grid-template-columns: auto minmax(0,1fr) auto;
     td:nth-child(2) { grid-row: 1; grid-column: 1 / -1; }
-    code { margin-left: 6px; }
   }
   .webui-v2 .project-section-nav {
     display: grid;

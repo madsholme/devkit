@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import { historyRows } from '../src/v2/history-groups'
 import { projectInventory } from '../src/project-inventory'
-import type { Checkout, Container, Overview, Project, VM } from '../src/types'
+import type { Checkout, Container, Overview, Preview, Project, VM } from '../src/types'
 const tree = (path: string, extra = {}): Checkout => ({
   path,
   project: 'atlas',
@@ -113,5 +114,34 @@ describe('project inventory ownership', () => {
     expect(result!.checkouts).toHaveLength(1)
     expect(result!.vms[0]!.checkout).toBeUndefined()
     expect(result!.containers).toEqual([])
+  })
+})
+
+describe('history ownership', () => {
+  it('uses full control IDs and keeps missing checkouts and ambiguous project names unlinked', () => {
+    const inventories = projectInventory(
+      [project(tree('/main')), project(tree('/clone'))],
+      [container({ worktree: '/main' })],
+      null,
+      [vm({ worktree_key: '/clone', control_id: 'vm-123' })]
+    )
+    const base = { time: '2026-01-10T12:00:00Z', by: 'cli', ok: true } as const
+    const rows = historyRows([
+      { ...base, action: 'container-stop', preview: 'a'.repeat(64) },
+      { ...base, action: 'container-stop', preview: 'a'.repeat(12) },
+      { ...base, action: 'vm-start', preview: 'vm-123' },
+      { ...base, action: 'vm-stop', preview: 'guest' },
+      { ...base, action: 'project-create', preview: 'atlas' },
+      { ...base, action: 'live', preview: 'old', worktree: '/deleted' },
+      { ...base, action: 'stop', preview: 'old' },
+      { ...base, action: 'live', preview: 'gone', worktree: '/deleted' },
+      { ...base, action: 'destroy', preview: 'gone' },
+      { ...base, action: 'git credentials bind', preview: '/main' },
+      { ...base, action: 'prune', worktree: '/main', ok: false },
+    ], inventories, [{ name: 'old', worktree: '/main' } as Preview])
+    expect(rows.map(row => row.group?.key)).toEqual([
+      'project:/main', 'unassigned', 'project:/clone', 'unassigned', 'unassigned',
+      'checkout:/deleted', 'unassigned', 'checkout:/deleted', 'checkout:/deleted', 'project:/main', 'host',
+    ])
   })
 })

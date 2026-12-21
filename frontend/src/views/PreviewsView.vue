@@ -49,6 +49,9 @@ watch(() => [state.session.signed_in, selectedSecretsCheckout.value], () => {
   if (!state.session.signed_in || !selectedSecretsCheckout.value) secretsPreview.value = undefined
 })
 function allEvents(preview: string) {
+  filters.historyProject = ''
+  filters.historyInitiator = ''
+  filters.outcome = ''
   filters.history = preview
   void router.push('/history')
 }

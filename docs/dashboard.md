@@ -39,6 +39,10 @@ layout and last global view.
   to the project's Worktrees tab. Unmatched repositories and previews remain
   visible without a project link. A preview with a missing checkout can still
   appear under its uniquely matched repository, but cannot open checkout secrets.
+- **History** groups events by project, newest first within each group. Each
+  collapsible header counts matching events and failures. Filter by project,
+  outcome or initiator, or search for a project, action or target. **Open project**
+  goes to the project overview. Classic UI keeps its daily timeline.
 - Search Projects by name, path, branch or runtime. Switch between list and grid.
   The amber count includes local changes across all checkouts. Open a resource
   count to see the matching project section. Press `/` to focus the current search
@@ -154,7 +158,7 @@ The remaining global views are:
   **Connections** for separate SSH tunnel and direct connection details, with SPICE preferred. See below.
 - **Worktrees**: each repository's worktrees with their last commit, uncommitted
   changes, upstream distance and preview.
-- **History**: what devkit did, newest first and grouped by day (see below). The tab
+- **History**: what devkit did, grouped by project in v2 and by day in classic. The tab
   counts failures of the last 24 hours, and an expanded preview lists its last few events.
 
 The dashboard reads Docker, Git, QEMU processes and libvirt. Overlapping readers
@@ -295,6 +299,15 @@ are excluded. The listing stops at 1000 documents, 5000 scanned entries or 16 ne
 levels and reports omissions. See [document CLI](projects.md#read-and-edit-documents).
 
 ## History
+
+WebUI v2 matches recorded checkout paths, project names and control IDs to the
+current inventory. For preview actions without a path, it uses the exact preview
+name from the inventory or a successful launch in the loaded history. Checkouts
+missing from the inventory have their own sections by recorded path without a
+project link. Host-wide operations appear under **Host activity**. Events with
+no usable target or conflicting matches remain visible under **Unassigned**.
+These groups can change as inventory and history change. They do not modify the log. Opening all events from an expanded preview
+clears other history filters and searches for that preview.
 
 Every command that changes something records an event: project creation, setup, proxy up, a DNS record
 setup created, live and review (created or resumed), start, stop, destroy (including `gc`), prune, publish, share, extend, unshare,

@@ -24,6 +24,8 @@ export const filters = reactive({
   mode: store.get('filter-mode') || '',
   status: store.get('filter-status') || '',
   history: store.get('history-text') || '',
+  historyProject: '',
+  historyInitiator: '',
   outcome: store.get('history-kind') || '',
 })
 watch(filters, () => {

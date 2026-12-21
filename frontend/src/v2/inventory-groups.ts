@@ -1,10 +1,11 @@
-import { home, up, wordsMatch } from '../format'
+import type { HistoryRow } from './history-groups'
+import { historyVerb, home, up, wordsMatch } from '../format'
 import type { Container, Preview, Repository, VM, Worktree } from '../types'
 import type { ProjectInventory } from '../project-inventory'
 
 export type WorktreeRow = Worktree & { repository: string }
-export type InventoryRow = Container | VM | Preview | WorktreeRow
-export type InventorySection = 'containers' | 'vms' | 'previews' | 'worktrees'
+export type InventoryRow = Container | VM | Preview | WorktreeRow | HistoryRow
+export type InventorySection = 'containers' | 'vms' | 'previews' | 'worktrees' | 'history'
 
 interface Group<T> {
   key: string
@@ -14,7 +15,11 @@ interface Group<T> {
 }
 
 function fallback(row: InventoryRow) {
-  if ('path' in row) {
+  if ('action' in row) {
+    if (row.group?.key.startsWith('checkout:'))
+      return { key: row.group.key, label: 'Checkout · ' + home(row.group.label) }
+    if (row.group) return row.group
+  } else if ('path' in row) {
     return { key: 'repo:' + row.repository, label: home(row.repository.replace(/\/\.git$/, '')) }
   } else if ('mode' in row) {
     if (row.project) return { key: 'preview:' + row.project, label: 'Devkit · ' + row.project }
@@ -35,6 +40,7 @@ export function inventoryGroups<T extends InventoryRow>(
   const owners = new Map<string, Group<T> | undefined>()
   const branches = new Map<string, string>()
   for (const inventory of projects) {
+    if (section === 'history') break
     const { project } = inventory
     const group: Group<T> = {
       key: 'project:' + project.path, label: project.name, path: project.path, rows: [],
@@ -67,8 +73,8 @@ export function inventoryGroups<T extends InventoryRow>(
   const groups = new Map<string, Group<T>>()
   for (const row of rows) {
     const identity = 'id' in row ? row.id : 'path' in row ? row.path : row.worktree
-    let group = owners.get(identity)
-    if ('mode' in row && !owners.has(identity)) group = repositoriesByPath.get(row.repository)
+    let group = identity ? owners.get(identity) : undefined
+    if ('mode' in row && !owners.has(row.worktree)) group = repositoriesByPath.get(row.repository)
     if (!group) {
       const info = fallback(row)
       group = groups.get(info.key) ?? { ...info, rows: [] }
@@ -88,6 +94,10 @@ function running(row: InventoryRow) {
 }
 
 export function groupSummary(rows: InventoryRow[]) {
+  if (rows[0] && 'action' in rows[0]) {
+    const failed = rows.filter(row => 'action' in row && !row.ok).length
+    return rows.length + (rows.length === 1 ? ' event' : ' events') + ' · ' + failed + ' failed'
+  }
   if (rows[0] && 'path' in rows[0]) {
     const count = rows.length + (rows.length === 1 ? ' worktree' : ' worktrees')
     const changed = rows.filter(row => 'path' in row && !row.status_unavailable && row.changes > 0).length
@@ -101,6 +111,11 @@ export function matchesInventory(
   row: InventoryRow, label: string, branch: string | undefined,
   { query, status, kind, sharing }: { query: string; status: string; kind: string; sharing: string }
 ) {
+  if ('action' in row) {
+    return (!status || status === (row.ok ? 'done' : 'failed')) && (!kind || kind === row.by) &&
+      wordsMatch(query, [label, row.action, historyVerb(row), row.preview, row.worktree,
+        row.by === 'auto' ? 'Automatic' : row.by, row.ok ? 'done' : 'failed'])
+  }
   if ('path' in row) {
     const git = row.status_unavailable ? 'unavailable' : row.changes ? 'changed' : 'clean'
     return (!status || status === git) && (!kind || (kind === 'with') === Boolean(row.previews.length)) &&

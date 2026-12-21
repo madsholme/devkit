@@ -333,3 +333,75 @@ test('repository grouping never grants preview secrets for an absent checkout', 
   await atlas.getByRole('button', { name: 'Actions for atlas-main' }).click()
   await expect(page.getByRole('menuitem', { name: 'Secrets', exact: true })).toBeDisabled()
 })
+
+test('History groups exact targets by project and keeps ambiguous and host events separate', async ({ page }) => {
+  await page.route('**/api/history*', async route => {
+    const data = await (await route.fetch()).json()
+    const base = { time: new Date().toISOString(), by: 'cli', ok: true }
+    data.events.unshift(
+      { ...base, action: 'stop', preview: 'atlas-main' },
+      { ...base, action: 'destroy', preview: 'retired' },
+      { ...base, action: 'stop', preview: 'shared-name' },
+      { ...base, action: 'container-stop', preview: 'atlas-main' },
+      { ...base, action: 'prune', by: 'auto' },
+      { ...base, action: 'destroy', preview: 'gone' },
+      { ...base, action: 'live', preview: 'gone', worktree: '/home/demo/Work/removed-checkout' },
+    )
+    data.events.push(
+      { ...base, action: 'live', preview: 'retired', worktree: '/home/demo/Work/atlas' },
+      { ...base, action: 'live', preview: 'shared-name', worktree: '/home/demo/Work/atlas' },
+      { ...base, action: 'live', preview: 'shared-name', worktree: '/home/demo/Work/beacon' },
+    )
+    await route.fulfill({ json: data })
+  })
+  await page.goto('/#/history')
+  const atlas = page.getByRole('region', { name: 'atlas', exact: true })
+  await expect(atlas).toContainText('6 events · 1 failed')
+  await expect(atlas.locator('tbody tr').first()).toContainText('Stopped')
+  await expect(atlas.getByText('retired')).toHaveCount(2)
+  await expect(page.getByRole('region', { name: 'beacon' })).toContainText('1 event · 0 failed')
+  const other = page.getByRole('region', { name: 'Unassigned' })
+  await expect(other).toContainText('2 events')
+  const removed = page.getByRole('region', { name: 'Checkout · ~/Work/removed-checkout' })
+  await expect(removed).toContainText('2 events')
+  await expect(removed.getByRole('link')).toHaveCount(0)
+  await expect(other.getByRole('link')).toHaveCount(0)
+  await expect(page.getByRole('region', { name: 'Host activity' })).toContainText('prune')
+  await atlas.getByRole('button', { name: /atlas.*events/ }).click()
+  await expect(atlas.locator('tbody')).toBeHidden()
+  await page.setViewportSize({ width: 360, height: 800 })
+  await page.getByRole('combobox', { name: 'History project' }).click()
+  await page.getByRole('option', { name: 'atlas', exact: true }).click()
+  await expect(other).toHaveCount(0)
+  await page.getByRole('combobox', { name: 'Outcome' }).click()
+  await page.getByRole('option', { name: 'Failures only' }).click()
+  await expect(atlas).toContainText('review failed')
+  await expect(page.locator('.inventory-results')).toContainText('1 of 12 events')
+  await page.getByRole('combobox', { name: 'Initiated by' }).click()
+  await page.getByRole('option', { name: 'Automatic' }).click()
+  await expect(page.getByText('No matching events')).toBeVisible()
+  await page.getByRole('button', { name: 'Clear filters' }).click()
+  await expect(page.locator('main tbody tr')).toHaveCount(12)
+  await page.getByLabel('Filter history').fill('atlas destroyed')
+  await expect(atlas).toContainText('retired')
+  await atlas.getByRole('link', { name: 'Open atlas overview' }).click()
+  await expect(page).toHaveURL(/#\/projects\/.+atlas\/overview$/)
+  await page.goto('/?ui=v1#/history')
+  await page.getByLabel('Filter history').fill('failed')
+  await expect(page.locator('main .group-row')).toBeVisible()
+  await expect(page.locator('.inventory-group')).toHaveCount(0)
+})
+
+test('opening a preview’s events clears previous History filters', async ({ page }) => {
+  await page.goto('/#/history')
+  await page.getByRole('combobox', { name: 'Outcome' }).click()
+  await page.getByRole('option', { name: 'Failures only' }).click()
+  await page.getByRole('combobox', { name: 'Initiated by' }).click()
+  await page.getByRole('option', { name: 'CLI', exact: true }).click()
+  await page.getByRole('link', { name: /^Previews/ }).click()
+  await page.getByRole('button', { name: 'atlas-main', exact: true }).click()
+  await page.getByRole('button', { name: 'All 1 events' }).click()
+  await expect(page.getByLabel('Filter history')).toHaveValue('atlas-main')
+  await expect(page.locator('main tbody tr')).toHaveCount(1)
+  await expect(page.locator('main tbody')).toContainText('Live preview')
+})
