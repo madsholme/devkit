@@ -137,6 +137,19 @@ var setPublicURL = func(common, preview, publicURL string, apply bool) error {
 	if err != nil {
 		return err
 	}
+	if !applyPublicURL(project, preview, publicURL) {
+		return nil
+	}
+	if err := writeCompose(path, project); err != nil {
+		return err
+	}
+	if apply {
+		return up(path)
+	}
+	return nil
+}
+
+func applyPublicURL(project map[string]any, preview, publicURL string) bool {
 	changed := false
 	for _, s := range object(project, "services") {
 		service := asObject(s)
@@ -163,16 +176,7 @@ var setPublicURL = func(common, preview, publicURL string, apply bool) error {
 			}
 		}
 	}
-	if !changed {
-		return nil
-	}
-	if err := writeCompose(path, project); err != nil {
-		return err
-	}
-	if apply {
-		return up(path)
-	}
-	return nil
+	return changed
 }
 
 func shareLabels(web container, s share) []string {

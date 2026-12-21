@@ -23,6 +23,24 @@ Commit the project recipe before using `review`; it reads configuration from the
 selected commit. Generated inputs should be deterministic and dependencies locked.
 This v1 sample does not initialize submodules or Git LFS automatically.
 
+### Moving a live worktree
+
+After moving a branch to another worktree, run `devkit live` there. Once Git
+and the filesystem confirm removal of the old checkout, devkit updates the source
+mount and keeps the preview ID and data volumes. Existing named media mappings
+keep their Tailscale ports. A conflicting reservation, changed address or
+unverifiable mapping blocks reuse. Inspect the saved model and lease before retrying.
+
+**A shared preview stays public at the same URL until its original expiry.**
+End the share first if the new checkout should stay private. Devkit verifies the
+running connector, installation owner, tunnel and DNS record before and after
+preparing the replacement. It restores the public URL on the web service and
+opted-in services, including the legacy variable, and restores the same-domain
+LAN route when applicable. Changing the shared web service, web port or media
+allocation requires ending sharing first. A failed build or failed verification
+leaves the previous saved Compose file intact. This does not roll back image
+tags, hook effects or application data. Active shares still block `devkit rebuild`.
+
 ### Interrupted initial builds
 
 A live preview with Compose build services writes `initial-build.pending` beside

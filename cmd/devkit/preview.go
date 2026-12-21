@@ -416,13 +416,26 @@ func preparePreview(mode, ref string) (err error) {
 	} else if _, err := hook(root, cfg, "prepare", env); err != nil {
 		return err
 	}
-	resolved, err := savePreviewCompose(root, cfg, mode, env, metadata, path)
+	var active share
+	var shared bool
+	if previous != "" {
+		if active, shared, err = shareFor(name); err != nil {
+			return err
+		}
+	}
+	var resolved map[string]any
+	if shared {
+		fmt.Fprintf(os.Stderr, "Preview %s is publicly shared. Verifying the existing share before rebinding.\n", name)
+		resolved, err = rebindSharedPreview(root, cfg, env, metadata, path, active)
+	} else {
+		resolved, err = savePreviewCompose(root, cfg, mode, env, metadata, path)
+	}
 	if err != nil {
 		return err
 	}
-	// A new preview builds its images from the current files: a destroyed preview of the same name
-	// leaves its images behind, and up alone would reuse them. Resuming never rebuilds.
-	if hasBuild(resolved) {
+	// Shared rebinds build before publication. For new previews (including
+	// reused names with stale images), finish the pending build before startup.
+	if !shared && hasBuild(resolved) {
 		pending, err := pendingInitialBuild(path)
 		if err != nil {
 			return err
