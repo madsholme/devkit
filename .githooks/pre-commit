@@ -1,0 +1,58 @@
+#!/bin/sh
+set -eu
+
+# The public icons are symlinks into web/. Only inspect paths in this commit.
+set -- frontend project-template/AGENTS.md web/logo.svg web/favicon.ico web/apple-touch-icon.png
+if git diff --cached --quiet --no-renames -- "$@" web/dist; then
+    exit 0
+else
+    test "$?" -eq 1 || exit 1
+fi
+
+stop() {
+    echo "Dashboard: $*" >&2
+    exit 1
+}
+
+# Materialize the index separately so neither unstaged edits nor untracked public
+# files can enter the bundle. Keep the real output intact until the build passes.
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+tree=$(git write-tree)
+git ls-files -z -- .gitignore "$@" > "$tmp/inputs"
+git checkout-index --prefix="$tmp/" -z --stdin < "$tmp/inputs"
+cmp -s "$tmp/frontend/pnpm-lock.yaml" frontend/node_modules/.pnpm/lock.yaml ||
+    stop "Run pnpm --dir frontend install --frozen-lockfile for the staged lockfile."
+ln -s "$PWD/frontend/node_modules" "$tmp/frontend/node_modules"
+echo "Building dashboard from staged files..." >&2
+if ! pnpm --dir "$tmp/frontend" build > "$tmp/build.log" 2>&1; then
+    cat "$tmp/build.log" >&2
+    stop "Build failed. No assets updated."
+fi
+test -s "$tmp/web/dist/index.html" || stop "Missing dashboard entry point."
+
+# Compare complete trees, including new chunks and deleted hashed filenames.
+(
+    export GIT_INDEX_FILE="$tmp/index"
+    git read-tree "$tree"
+    git --work-tree="$tmp" add -f -A -- web/dist
+    git diff --cached --binary --no-renames --no-color --no-ext-diff --no-textconv \
+        --src-prefix=a/ --dst-prefix=b/ "$tree" -- web/dist > "$tmp/assets.patch"
+)
+test "$(git write-tree)" = "$tree" || stop "The index changed during the build. Review and retry."
+test -s "$tmp/assets.patch" || exit 0
+git diff --cached --quiet -- web/dist ||
+    stop "Staged web/dist differs from the build. Review it and stage matching assets or leave web/dist clean."
+case ${GIT_INDEX_FILE:-} in
+    *next-index-*) stop "Stage dashboard inputs with git add and commit without path arguments." ;;
+esac
+
+if diff -qr --no-dereference "$tmp/web/dist" web/dist >/dev/null 2>&1; then
+    # The developer has already built the exact staged inputs.
+    git apply --cached --whitespace=nowarn "$tmp/assets.patch"
+else
+    git diff --quiet -- web/dist || stop "Review unstaged edits in web/dist before committing."
+    git apply --index --whitespace=nowarn "$tmp/assets.patch"
+fi
+echo "Staged regenerated dashboard assets." >&2

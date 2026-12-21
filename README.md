@@ -263,8 +263,10 @@ The dashboard uses SwiftDesign Vue components with SwiftConfig as its layout ref
 Production assets are embedded in the Go binary; hosts need no frontend runtime.
 After changing `frontend/`, run `pnpm --dir frontend install --frozen-lockfile` and
 `pnpm --dir frontend build`, then rebuild devkit. Commit the regenerated `web/dist/`
-assets alongside source changes. See [frontend checks](docs/testing.md#frontend-development-and-checks)
-for the isolated preview, browser tests and package provenance.
+assets alongside source changes. To build and stage them automatically from the Git
+index, [enable the dashboard hook](docs/testing.md#dashboard-pre-commit-hook).
+See [frontend checks](docs/testing.md#frontend-development-and-checks) for the isolated
+preview, browser tests and package provenance.
 
 ## License
 

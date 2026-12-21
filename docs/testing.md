@@ -216,6 +216,27 @@ boot) are actually served with the correct content type and caching. Release bun
 continue to build directly with Go, using these checked-in assets. Do not hand-edit
 `web/dist/`. The standard-library-only backend and its auth/ownership tests remain intact.
 
+### Dashboard pre-commit hook
+
+After installing frontend dependencies, enable the versioned hook once per trusted clone
+with `git config --local core.hooksPath .githooks`. This replaces Git's hook directory
+for this clone and its linked worktrees. If you already use custom hooks, call
+`.githooks/pre-commit` from your existing pre-commit hook instead.
+
+Stage changes normally, including with `git add -p`, then run `git commit` without
+path arguments. Changes under `frontend/`, to `project-template/AGENTS.md` or to the
+three public icons in `web/` trigger a build from a temporary copy of the index.
+The hook stages only generated changes under `web/dist/`. It verifies any assets you
+already staged. Unrelated commits skip the build. CI still checks the committed output.
+
+If the build fails or staged assets disagree, the commit stops. Review local changes
+in `web/dist/` before retrying. If the installed dependencies are out of date, run
+`pnpm --dir frontend install --frozen-lockfile` for the staged lockfile.
+Run `python3 tests/dashboard_hook_acceptance.py` to exercise the hook in a disposable
+repository. To return to the default hooks directory, run `git config --local --unset core.hooksPath`.
+
+### Project creation and document checks
+
 Project creation coverage in `go test ./...` checks complete template copying, notes preservation,
 origin and initial commit, duplicate paths/symlinks, concurrency, invalid input, missing identity,
 retained partial failures and authenticated action planning. `tests/git_runtime_acceptance.py`
