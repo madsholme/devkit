@@ -23,6 +23,12 @@ layout and last global view.
   matching containers are running. **Open project** goes to that project's
   Containers tab. Outside Compose stacks stay separate even if their names match
   a project. Containers without a project appear under **Unassigned**.
+- **Virtual machines** uses the same collapsible project sections and running
+  counts as Containers. Filter by project, running status or display type.
+  Search by VM name, project or branch. **Open project** goes to the project's
+  Virtual machines tab when Devkit can identify the repository. Guests with
+  missing or conflicting project claims appear under **Unassigned**. Expand
+  **Connections** on a guest to see its connection options.
 - Search Projects by name, path, branch or runtime. Switch between list and grid.
   The amber count includes local changes across all checkouts. Open a resource
   count to see the matching project section. Press `/` to focus the current search

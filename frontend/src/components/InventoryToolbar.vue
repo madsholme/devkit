@@ -5,7 +5,7 @@ import { Input } from '@madsholme/ui/input'
 import { Button } from '@madsholme/ui/button'
 
 defineProps<{
-  resource: 'project' | 'preview' | 'container'
+  resource: 'project' | 'preview' | 'container' | 'virtual machine'
   placeholder: string
   shown: number
   total?: number
@@ -16,11 +16,11 @@ const query = defineModel<string>({ required: true })
 </script>
 
 <template>
-  <div class="workspace-toolbar inventory-toolbar">
+  <div class="workspace-toolbar" :class="{ 'inventory-toolbar': webuiV2 || resource !== 'virtual machine' }">
     <div class="search-field">
       <Search :size="16" />
       <Input
-        :id="`${resource}-search`"
+        :id="resource === 'virtual machine' ? 'vm-search' : `${resource}-search`"
         v-model="query"
         :aria-label="`Filter ${resource}s`"
         :placeholder="placeholder"
@@ -29,7 +29,8 @@ const query = defineModel<string>({ required: true })
       <kbd v-if="webuiV2 && resource === 'project' && !query" class="wide-only">/</kbd>
     </div>
     <slot />
-    <div class="inventory-results">
+    <span v-if="!webuiV2 && resource === 'virtual machine'" class="result-count">{{ shown }} virtual machines</span>
+    <div v-else class="inventory-results">
       <span class="result-count" role="status">
         <template v-if="total != null">
           <strong>{{ shown }}</strong><template v-if="filtered"> of {{ total }}</template>

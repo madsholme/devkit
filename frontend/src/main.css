@@ -268,12 +268,12 @@
     margin: 0;
   }
   .project-directory-row td,
-  .containers-inventory td {
+  .runtime-inventory td {
     white-space: normal;
     overflow-wrap: anywhere;
   }
   .project-directory-row .project-link,
-  .containers-inventory .resource-identity {
+  .runtime-inventory .resource-identity {
     font-size: .9375rem;
   }
   .project-directory-row .project-link {
@@ -926,7 +926,7 @@
       width: 100%;
     }
     .inventory-toolbar .search-field,
-    .containers-inventory .inventory-results {
+    .runtime-inventory .inventory-results {
       grid-column: 1 / -1;
     }
     .inventory-results {
@@ -934,42 +934,46 @@
       gap: .25rem;
       justify-content: flex-end;
     }
-    .containers-inventory table,
-    .containers-inventory tbody {
+    .runtime-inventory table,
+    .runtime-inventory tbody {
       display: block;
     }
-    .containers-inventory thead {
+    .runtime-inventory thead {
       display: none;
     }
-    .containers-inventory tbody tr {
+    .runtime-inventory tbody tr {
       display: grid;
       grid-template-columns: minmax(0, 1fr) auto;
       gap: .875rem;
       padding: 1rem;
     }
-    .containers-inventory tbody tr td {
+    .runtime-inventory tbody tr td {
       padding: 0;
       min-width: 0;
     }
-    .containers-inventory td:nth-child(2) {
+    .runtime-inventory td:nth-child(2) {
       text-align: right;
     }
-    .containers-inventory td:nth-child(n + 3) {
+    .runtime-inventory td:nth-child(n + 3) {
       grid-column: 1 / -1;
     }
-    .containers-inventory td[data-label]::before {
+    .runtime-inventory td[data-label]::before {
       content: attr(data-label);
       display: block;
       font-size: .75rem;
       color: var(--muted-foreground);
     }
-    .containers-inventory .actions {
+    .runtime-inventory .actions {
       justify-content: flex-start;
     }
-    .containers-inventory button {
+    .runtime-inventory button {
       min-height: 2.75rem;
     }
-    .compact :is(.project-directory, .containers-inventory) tbody tr {
+    .webui-v2 .vm-inventory tr.detail-row { padding-block: .375rem; }
+    .webui-v2 .vm-inventory tr.detail-row td { grid-column: 1 / -1; }
+    .webui-v2 .vm-inventory td:empty { display: none; }
+    .webui-v2 .vm-inventory summary { min-height: 44px; }
+    .compact :is(.project-directory, .runtime-inventory) tbody tr {
       padding-block: .75rem;
       row-gap: .5rem;
     }

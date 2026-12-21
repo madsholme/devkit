@@ -280,7 +280,7 @@ html.webui-v2:not([data-theme]):not(.dark) {
 }
 
 @media (max-width: 900px) {
-  .webui-v2 :is(.vm-inventory,.history-inventory,.worktree-inventory,.project-detail [data-inventory]) {
+  .webui-v2 :is(.history-inventory,.worktree-inventory,.project-detail [data-inventory]) {
     [data-slot=table], tbody { display: block; }
     thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     tr { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; padding: 14px; }

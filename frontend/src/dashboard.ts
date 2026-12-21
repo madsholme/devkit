@@ -19,7 +19,6 @@ export type Tab = (typeof tabs)[number]
 export const filters = reactive({
   projects: store.get('projects-text') || '',
   containers: '',
-  containerStatus: '',
   vms: '',
   previews: store.get('filter-text') || '',
   mode: store.get('filter-mode') || '',
