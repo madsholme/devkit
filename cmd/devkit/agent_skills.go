@@ -208,9 +208,29 @@ func installAgentInstructions(path, name, instructionBody string) error {
 	}
 	return dir.Sync()
 }
+
+// Keep the original doctor codes stable for existing installations.
+var skillClients = []struct{ name, folder, doctorKey string }{
+	{"codex", ".agents", "agents"},
+	{"claude", ".claude", "claude"},
+	{"antigravity", ".gemini/config", "antigravity"},
+}
+
+func validSkillSelection(selected string) bool {
+	if selected == "all" || selected == "both" {
+		return true
+	}
+	for _, client := range skillClients {
+		if client.name == selected {
+			return true
+		}
+	}
+	return false
+}
+
 func agentsSkillsCLI(args []string) (int, error) {
 	if len(args) < 2 || args[0] != "skills" {
-		return 2, fail("usage: devkit agents skills install|status|repair [--agent codex|claude|both] [--project PATH]")
+		return 2, fail("usage: devkit agents skills install|status|repair [--agent codex|claude|antigravity|both|all] [--project PATH]")
 	}
 	pos, v, e := splitArgs(args[2:], map[string]bool{"--agent": true, "--project": true}, map[string]bool{"--json": true})
 	if e != nil || len(pos) != 0 {
@@ -220,9 +240,9 @@ func agentsSkillsCLI(args []string) (int, error) {
 	if op != "install" && op != "status" && op != "repair" {
 		return 2, fail("Unknown agent skill operation")
 	}
-	selected := firstOf(v["--agent"], "both")
-	if selected != "both" && selected != "codex" && selected != "claude" {
-		return 2, fail("Select codex, claude or both")
+	selected := firstOf(v["--agent"], "all")
+	if !validSkillSelection(selected) {
+		return 2, fail("Select codex, claude, antigravity, both or all")
 	}
 	results, e := managedAgentSkillsFor(op, selected)
 	if e != nil {
@@ -233,7 +253,11 @@ func agentsSkillsCLI(args []string) (int, error) {
 		if e != nil {
 			return 1, e
 		}
-		for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
+		names := []string{"AGENTS.md", "CLAUDE.md"}
+		if selected == "antigravity" {
+			names = []string{"AGENTS.md"}
+		}
+		for _, name := range names {
 			if e = installProjectAgentInstructions(projectAgentInstructionPath(checkout.Root, name)); e != nil {
 				return 1, e
 			}
@@ -250,10 +274,10 @@ func doctorAgents() (int, error) {
 		return 1, e
 	}
 	code := 0
-	for _, agent := range []string{".agents", ".claude"} {
+	for _, client := range skillClients {
 		for _, skill := range bundledAgentSkills() {
-			status := agentSkillStatus(filepath.Join(home, agent, "skills", skill.name), skill.version, skill.content)
-			fmt.Fprintf(stdout, "%s/%s: %s (devkit agents skills install|repair)\n", agent, skill.name, status)
+			status := agentSkillStatus(filepath.Join(home, client.folder, "skills", skill.name), skill.version, skill.content)
+			fmt.Fprintf(stdout, "%s/%s: %s (devkit agents skills install|repair)\n", client.folder, skill.name, status)
 			if status != "current" {
 				code = 1
 			}
@@ -298,7 +322,7 @@ func bundledAgentSkills() []bundledAgentSkill {
 	}
 }
 func managedAgentSkills(operation string) (map[string]string, error) {
-	return managedAgentSkillsFor(operation, "both")
+	return managedAgentSkillsFor(operation, "all")
 }
 func managedAgentSkillsFor(operation, selected string) (map[string]string, error) {
 	home, e := os.UserHomeDir()
@@ -306,17 +330,15 @@ func managedAgentSkillsFor(operation, selected string) (map[string]string, error
 		return nil, e
 	}
 	result := map[string]string{}
-	for _, agent := range []string{"codex", "claude"} {
-		if selected != "both" && selected != agent {
+	for _, client := range skillClients {
+		agent := client.name
+		legacy := selected == "both" && (agent == "codex" || agent == "claude")
+		if selected != "all" && selected != agent && !legacy {
 			continue
-		}
-		folder := ".agents"
-		if agent == "claude" {
-			folder = ".claude"
 		}
 		result[agent] = "current"
 		for _, skill := range bundledAgentSkills() {
-			path := filepath.Join(home, folder, "skills", skill.name)
+			path := filepath.Join(home, client.folder, "skills", skill.name)
 			if operation == "install" || operation == "repair" {
 				if e = installAgentSkill(path, skill.version, skill.content); e != nil {
 					return nil, e

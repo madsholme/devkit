@@ -632,7 +632,7 @@ SPICE can be selected. TLS/socket configurations retain their manual client guid
 ### VM connection rule
 
 Agents use the bundled `devkit-vms` skill when creating, changing, starting or
-connecting to VMs. Host setup installs it for Codex and Claude, even without a vault.
+connecting to VMs. Host setup installs it for Codex, Claude and Google Antigravity, even without a vault.
 After upgrading, run `devkit agents skills install --project /absolute/checkout`
 for each existing checkout that needs managed AGENTS.md/CLAUDE.md guidance. New
 project templates already include the VM block. Restart agent sessions to refresh

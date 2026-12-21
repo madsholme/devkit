@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Validate shipped agent assets in a disposable home; no agent processes are launched.
-Fresh Codex/Claude discovery is a separate manual check documented in docs/testing.md.
+Fresh Codex/Claude/Antigravity discovery is a separate manual check documented in docs/testing.md.
 """
 import argparse
 import json
@@ -20,13 +20,14 @@ with tempfile.TemporaryDirectory(prefix="devkit-agent-assets-") as directory:
         return subprocess.run([str(cli), *arguments], env=env, check=True, capture_output=True, text=True).stdout
     run("agents", "skills", "install")
     result = json.loads(run("agents", "skills", "status", "--json"))
-    assert result == {"codex": "current", "claude": "current"}, result
+    assert result == {"codex": "current", "claude": "current", "antigravity": "current"}, result
     skills = ("devkit-projects", "devkit-secrets", "devkit-previews", "devkit-troubleshooting", "devkit-vms", "devkit-host")
     for name in skills:
         codex = root / ".agents/skills" / name / "SKILL.md"
         claude = root / ".claude/skills" / name / "SKILL.md"
-        assert codex.read_bytes() == claude.read_bytes(), name
-        for agent, path, other in (("codex", codex, claude), ("claude", claude, codex)):
+        antigravity = root / ".gemini/config/skills" / name / "SKILL.md"
+        assert codex.read_bytes() == claude.read_bytes() == antigravity.read_bytes(), name
+        for agent, path, other in (("codex", codex, claude), ("claude", claude, codex), ("antigravity", antigravity, codex)):
             original = path.read_bytes()
             untouched = other.read_bytes()
             path.unlink()
@@ -42,4 +43,4 @@ with tempfile.TemporaryDirectory(prefix="devkit-agent-assets-") as directory:
             assert other.read_bytes() == untouched, (agent, name)
             path.write_bytes(original)
 print("PASS: embedded skills install identically and preserve local edits in a disposable home")
-print("PENDING: fresh Codex/Claude session discovery (not exercised by this asset check)")
+print("PENDING: fresh Codex/Claude/Antigravity session discovery (not exercised by this asset check)")

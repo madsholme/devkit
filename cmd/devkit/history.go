@@ -145,7 +145,7 @@ func historyMetadata(e event) event {
 	case "vm-start", "vm-stop", "vm-restart", "vm-cleanup", "vm-purge":
 		valid = len(target) <= 255 && strings.TrimSpace(target) == target && historyVM.MatchString(target)
 	case "agents skills install", "agents skills repair", "agents-install", "agents-repair":
-		valid = target == "codex" || target == "claude" || target == "both"
+		valid = validSkillSelection(target)
 	case "integration configure", "integration rotate-token":
 		valid = vaultSegment.MatchString(target)
 	case "vault backup", "vault restore":

@@ -142,7 +142,7 @@ def inspect_case(root, address, recovery):
         content = path.read_bytes()
         for secret in [PASSWORD, DNS, recovery['root'], *recovery['keys']]:
             assert secret.encode() not in content, 'Credential leaked into configuration/history/audit'
-    for agent in ['.agents', '.claude']:
+    for agent in ['.agents', '.claude', '.gemini/config']:
         assert (root/'home'/agent/'skills/devkit-secrets/SKILL.md').is_file()
     assert (root/'home/.config/systemd/user/devkit-web.service').is_file()
     return backend

@@ -1,6 +1,6 @@
 # Bundled agent skills
 
-Devkit installs versioned guidance for Codex and Claude Code. Skills teach agents
+Devkit installs versioned guidance for Codex, Claude Code and Google Antigravity. Skills teach agents
 how to use the existing commands; they do not grant new permissions or automatically
 change previews, VMs, credentials, routing or host services.
 
@@ -26,15 +26,27 @@ devkit agents skills repair
 devkit doctor --agents
 ```
 
-Codex assets go under `~/.agents/skills/`; Claude Code assets go under
-`~/.claude/skills/`. Use `--agent codex` or `--agent claude` to select one. The default
-is both. The existing JSON status map remains keyed by agent; `current` means every
+| Client | Selector | Global skill directory |
+|---|---|---|
+| Codex | `--agent codex` | `~/.agents/skills/` |
+| Claude Code | `--agent claude` | `~/.claude/skills/` |
+| Google Antigravity | `--agent antigravity` | `~/.gemini/config/skills/` |
+
+The default and `--agent all` cover all three clients. For compatibility,
+`--agent both` still selects Codex and Claude Code only. The JSON status map
+includes one key per selected client. A value of `current` means every
 bundled skill is current. `doctor --agents` reports each asset separately and checks
 project guidance/context. Missing credential registration is distinct from skill
 installation; installing instructions does not enroll a project in the vault.
 
 `--project` installs a separately managed block for each skill in the verified
 checkout's AGENTS.md and CLAUDE.md. New project templates include identical blocks.
+With `--agent antigravity --project PATH`, only AGENTS.md is updated.
+The local Antigravity app, CLI and IDE share the [Google skill directory](https://antigravity.google/docs/skills/)
+and read [AGENTS.md rules](https://antigravity.google/docs/rules/). The app and CLI
+prefer this directory over the shared Codex location. Local installation does
+not distribute skills to remote agents.
+
 For existing projects, run installation explicitly for each intended checkout;
 ordinary discovery does not edit repositories. Repeat installation after an upgrade
 to refresh unedited blocks. Unrelated project instructions and permissions remain
@@ -58,12 +70,12 @@ acceptance criteria and the distinction between distribution and live agent chec
 See [Previews](previews.md), [Project recipes](projects.md), [Host setup](setup.md),
 and [Development secrets](secrets.md) for the command and configuration contracts.
 
-## Structured operations for both clients
+## Structured operations for all clients
 
 The project, preview, VM and troubleshooting skills now prefer `project validate`,
 `context`, `ls --json`, `doctor [--agents] --json`, rebuild plans/recovery and VM
-restart dry runs. The same versioned catalog and managed project blocks serve Codex
-and Claude; installation/repair still preserves edited assets and blocks.
+restart dry runs. The same versioned catalog and managed project blocks serve all three
+clients; installation/repair still preserves edited assets and blocks.
 
 New report modes return one JSON object with `schema_version: 1`, `command`,
 `complete`, `data` and sorted `checks`. Each check has stable `code`, `status`,

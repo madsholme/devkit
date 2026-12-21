@@ -6,7 +6,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
-	"strings"
 	"time"
 )
 
@@ -244,14 +243,14 @@ func doctorJSON(agents bool) (int, error) {
 	if err != nil {
 		checks = append(checks, bad("agent-skills", "Home unavailable"))
 	} else {
-		for _, agent := range []string{".agents", ".claude"} {
+		for _, client := range skillClients {
 			for _, skill := range bundledAgentSkills() {
-				status := agentSkillStatus(filepath.Join(home, agent, "skills", skill.name), skill.version, skill.content)
+				status := agentSkillStatus(filepath.Join(home, client.folder, "skills", skill.name), skill.version, skill.content)
 				c := ok("agent-skills", "current")
 				if status != "current" {
 					c = warn("agent-skills", "Needs repair")
 				}
-				c.Code = "agents." + strings.TrimPrefix(agent, ".") + "." + skill.name
+				c.Code = "agents." + client.doctorKey + "." + skill.name
 				c.SafeMessage = "Bundled skill status: " + status
 				checks = append(checks, c)
 			}

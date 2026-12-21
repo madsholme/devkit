@@ -26,7 +26,7 @@ func executeSecretOperator(ctx context.Context, q secretRequest) (secretResponse
 		result, e := managedAgentSkills(strings.TrimPrefix(q.Operation, "agents-"))
 		out.Management["agents"] = result
 		if e == nil && q.Operation != "agents-status" {
-			happened(q.Operation, "both", "user edits preserved")
+			happened(q.Operation, "all", "user edits preserved")
 		}
 		return out, e
 

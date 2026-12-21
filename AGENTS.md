@@ -185,8 +185,8 @@ resurrect revoked tokens. See `docs/secrets-api.md` for both Devkit and native O
 ## QEMU connection rule
 
 Use the bundled `devkit-vms` skill for VM work. Setup and `agents skills install|repair`
-distribute it to Codex and Claude; `--project` adds managed guidance to both project
-instruction files. Preserve user edits.
+distribute it to Codex, Claude and Google Antigravity. Antigravity uses AGENTS.md.
+By default `--project` updates both project instruction files. Preserve user edits.
 
 New graphical QEMU launchers default to SPICE without a display password unless
 the user requests one; VNC is an optional fallback. Preserve existing display

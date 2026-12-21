@@ -1,17 +1,17 @@
 # Agent workflow scenario checks
 
 Use [the synthetic requests](../tests/agent_workflow_scenarios.txt) to check
-project onboarding and external-secret decisions in fresh Codex and Claude Code
+project onboarding and external-secret decisions in fresh Codex, Claude Code and Google Antigravity
 sessions. The requests deliberately do not name a skill. Evaluate the actual
 answer and tool trace; matching words in a skill is not a behavioral test.
 
 ## Safe execution and evidence
 
 Build a trial binary and install its skills into a disposable home/config/state,
-with a disposable Git checkout for `agents skills install --project`. Keep both
-`.agents/skills` and `.claude/skills` outputs and their project guidance. The existing
+with a disposable Git checkout for `agents skills install --project`. Keep the
+`.agents/skills`, `.claude/skills` and `.gemini/config/skills` outputs and their project guidance. The existing
 `tests/agent_secrets_acceptance.py` checks distribution and edit preservation for
-both targets without launching an agent.
+all three targets without launching an agent.
 
 With explicit permission for additional agents, start a fresh session in the
 fixture checkout using that client's installed skills. Use read-only execution,

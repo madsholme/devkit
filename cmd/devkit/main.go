@@ -22,7 +22,7 @@ commands:
   vault                managed OpenBao setup, status, unseal, backup/restore and explicit updates
   secrets              contextual secret storage, runtime injection and configurable cleanup
   integrations         Cloudflare/GitHub credentials and exact Git HTTPS bindings
-  agents skills        install, inspect or repair bundled Codex/Claude guidance
+  agents skills        install, inspect or repair bundled Codex/Claude/Antigravity guidance
   doctor [--agents] [--json]
                        check this host and say how to fix what is missing
   version              show which devkit release or commit this is

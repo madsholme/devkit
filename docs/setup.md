@@ -40,7 +40,7 @@ Keep the installation's private owner file with its state. Set a dashboard
 password with `devkit web password` to enable container details and logs.
 
 Setup also installs the versioned project, secrets, VM, preview and troubleshooting skills
-for Codex and Claude, independently of vault configuration. See [Agent skills](agent-skills.md)
+for Codex, Claude and Google Antigravity, independently of vault configuration. See [Agent skills](agent-skills.md)
 for the bundle and its triggers. After upgrading an existing host,
 run `devkit agents skills install --project /absolute/checkout` for each project
 checkout needing current AGENTS.md/CLAUDE.md guidance. Modified skills and instruction

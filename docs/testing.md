@@ -342,7 +342,7 @@ user-edit preservation. The [project and external-secrets scenarios](agent-scena
 provide reusable fresh-agent requests and acceptance criteria, with actual results
 separate from CLI contract checks. The runner **does not launch agents** or claim
 fresh-session discovery. For that separate acceptance, use a disposable enrolled
-project and a fresh Codex session, then a fresh Claude Code session in their real
+project and fresh Codex, Claude Code and Google Antigravity sessions in their real
 launch environment (including T3 when used). Request a temporary development
 password without mentioning the skill. Verify context/list precede creation,
 explicit scope, no value in chat/logs, correct UI metadata and runtime injection.

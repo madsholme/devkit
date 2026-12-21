@@ -223,9 +223,10 @@ func TestVMSkillUpgradeAndSelectedAgent(t *testing.T) {
 	}
 }
 
-func TestProjectAndSecretSkillUpgradeBothAgents(t *testing.T) {
+func TestProjectAndSecretSkillUpgradeAllAgents(t *testing.T) {
 	for _, agent := range []struct{ name, folder, other string }{
 		{"codex", ".agents", ".claude"}, {"claude", ".claude", ".agents"},
+		{"antigravity", ".gemini/config", ".agents"},
 	} {
 		for _, name := range []string{"devkit-projects", "devkit-secrets"} {
 			t.Run(agent.name+"/"+name, func(t *testing.T) {
@@ -506,5 +507,49 @@ func TestHostSkillTemplatesAndDoctor(t *testing.T) {
 		if (c.Name == "AGENTS.md" || c.Name == "CLAUDE.md") && c.Status != "ok" {
 			t.Fatal(c)
 		}
+	}
+}
+
+func TestAntigravitySkillSelection(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	repo := newGitRepo(t)
+	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
+		if err := os.Remove(filepath.Join(repo.root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code, err := agentsSkillsCLI([]string{"skills", "install", "--agent", "antigravity", "--project", repo.root}); code != 0 || err != nil {
+		t.Fatal(code, err)
+	}
+	for _, path := range []string{filepath.Join(home, ".agents"), filepath.Join(home, ".claude"), filepath.Join(repo.root, "CLAUDE.md")} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Fatal("unexpected installation", path, err)
+		}
+	}
+	guidance, err := os.ReadFile(filepath.Join(repo.root, "AGENTS.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, skill := range bundledAgentSkills() {
+		dir := filepath.Join(home, ".gemini", "config", "skills", skill.name)
+		if agentSkillStatus(dir, skill.version, skill.content) != "current" || !strings.Contains(string(guidance), skill.instructions) {
+			t.Fatal(skill.name)
+		}
+	}
+	legacy, err := managedAgentSkillsFor("install", "both")
+	if err != nil || len(legacy) != 2 || legacy["codex"] != "current" || legacy["claude"] != "current" {
+		t.Fatal(legacy, err)
+	}
+	path := filepath.Join(home, ".gemini/config/skills/devkit-projects/SKILL.md")
+	if err := os.WriteFile(path, []byte("custom"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := managedAgentSkills("repair"); err == nil {
+		t.Fatal("expected protection for edited Antigravity skill")
+	}
+	status, err := managedAgentSkills("status")
+	if err != nil || status["antigravity"] != "edited" {
+		t.Fatal(status, err)
 	}
 }
