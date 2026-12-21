@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { webuiV2 } from '../webui'
 import { Search, X } from 'lucide-vue-next'
 import { Input } from '@madsholme/ui/input'
 import { Button } from '@madsholme/ui/button'
@@ -25,6 +26,7 @@ const query = defineModel<string>({ required: true })
         :placeholder="placeholder"
         @keydown.esc="query = ''"
       />
+      <kbd v-if="webuiV2 && resource === 'project' && !query" class="wide-only">/</kbd>
     </div>
     <slot />
     <div class="inventory-results">

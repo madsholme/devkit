@@ -4,7 +4,8 @@ import { Check, Copy, Eye, EyeOff, UserRound, KeyRound } from 'lucide-vue-next'
 import { Button } from '@madsholme/ui/button'
 import { Input } from '@madsholme/ui/input'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@madsholme/ui/dialog'
-import { state } from '../dashboard'
+import { webuiV2 } from '../webui'
+import { openDialog, state } from '../dashboard'
 import { APIError } from '../api'
 import { confirmationPreview, secretRequest, transientSecret, type SecretRecord, type SecretReply, type SecretRequest } from '../secrets'
 const props = withDefaults(defineProps<{ root: string; quickAccess?: boolean; defaultScope?: string; checkouts?: { path: string; branch?: string }[] }>(), { defaultScope: 'project' })
@@ -19,7 +20,19 @@ const historyName = ref(''), historyError = ref(''), historyLoading = ref(false)
 let historyGeneration = 0
 const historyVersions = computed(() => Object.entries(history.value?.versions || {}).sort(([a], [b]) => Number(b) - Number(a)))
 const effectiveCount = computed(() => records.value.filter(r => r.effective && !r.deleted).length)
-const visibleRecords = computed(() => props.quickAccess ? records.value.filter(row => row.effective && !row.deleted) : records.value)
+const nameFilter = ref('')
+const editing = ref(false)
+const visibleRecords = computed(() => records.value.filter(row =>
+  (!props.quickAccess || (row.effective && !row.deleted)) &&
+  row.name.toLowerCase().includes(nameFilter.value.trim().toLowerCase())
+))
+watch(nameFilter, clearValue)
+function toggleEditor() {
+  clearValue()
+  password.value = ''
+  username.value = ''
+  editing.value = !editing.value
+}
 const checkoutOptions = computed(() => props.checkouts?.length ? props.checkouts : [{ path: props.root }])
 const pending = ref<ReturnType<typeof confirmationPreview>>()
 const { value: revealed, clear, reveal } = transientSecret()
@@ -64,7 +77,7 @@ watch(existingRecord, row => { if (row) { entryType.value = row.type === 'login'
 const ownerChanged = 'The secret owner changed. Check the scope and select the key again.'
 const ownerConflict = (error: unknown) => error instanceof APIError && error.status === 409
 function closeHistory() { historyGeneration++; historyName.value = ''; history.value = undefined; historyError.value = ''; historyLoading.value = false }
-function reset() { generation++; context.value = undefined; message.value = ''; closeHistory(); clearValue(); password.value = ''; username.value = ''; pending.value = undefined; history.value = undefined; records.value = [] }
+function reset() { nameFilter.value = ''; editing.value = false; generation++; context.value = undefined; message.value = ''; closeHistory(); clearValue(); password.value = ''; username.value = ''; pending.value = undefined; history.value = undefined; records.value = [] }
 async function load(success = '', warning = '') {
   reset()
   if (!state.session.signed_in) { resources.value = []; branch.value = ''; busy.value = false; return }
@@ -179,7 +192,11 @@ onDeactivated(reset); onBeforeUnmount(reset)
 <template>
   <section class="secrets-panel workspace-surface" aria-label="Project secrets">
     <header><div v-if="!quickAccess"><h2>Secrets</h2><p>Save a credential once, then find and use it here.</p></div><p v-else>{{ busy ? 'Loading secrets…' : error ? 'Secrets unavailable' : `${effectiveCount} ${effectiveCount === 1 ? 'secret' : 'secrets'} · includes inherited values` }}</p><Button variant="outline" :disabled="busy" @click="load()">Refresh</Button></header>
-    <p v-if="!state.session.signed_in">Sign in to view or manage secrets.</p>
+    <div v-if="webuiV2 && !state.session.signed_in">
+      <Button v-if="state.session.password_set" @click="openDialog('signin')">Sign in to access secrets</Button>
+      <p v-else>Set a dashboard password on the host to enable secrets.</p>
+    </div>
+    <p v-else-if="!state.session.signed_in">Sign in to view or manage secrets.</p>
     <template v-else>
       <template v-if="!quickAccess">
       <div class="controls scope-controls">
@@ -199,7 +216,14 @@ onDeactivated(reset); onBeforeUnmount(reset)
       <p class="scope-help" v-else>Shared by all branches and worktrees. Each can override a shared secret without changing it here.</p>
       </template>
       <p v-if="error" role="alert">{{ error }}</p><p v-if="message" role="status">{{ message }}</p>
-      <template v-if="!quickAccess">
+      <div v-if="webuiV2" class="secret-search">
+        <Input v-model="nameFilter" aria-label="Filter secret names" placeholder="Find a secret by name"
+          autocomplete="off" spellcheck="false" @keydown.esc.stop="nameFilter = ''" />
+        <Button v-if="!quickAccess" :aria-expanded="editing" @click="toggleEditor">
+          {{ editing ? 'Close editor' : 'Add or update' }}
+        </Button>
+      </div>
+      <template v-if="!quickAccess && (!webuiV2 || editing)">
       <h3 class="editor-title">Save a secret</h3>
       <form class="controls secret-editor" @submit.prevent="save(false)">
         <label>Entry type <select v-model="entryType" aria-label="Entry type" :disabled="Boolean(existingRecord)"><option value="value">Single value</option><option value="login">Login (username + password)</option></select></label>
@@ -231,7 +255,7 @@ onDeactivated(reset); onBeforeUnmount(reset)
           <Button v-if="!quickAccess" variant="outline" :disabled="busy || !owned(row) || row.deleted" @click="action({ operation: 'rotate', key: row.name, expected: row.version, resource: row.resource })">{{ row.type === 'login' ? 'Rotate password' : 'Rotate' }}</Button>
           <Button v-if="!quickAccess" variant="outline" :disabled="busy || !owned(row)" @click="action({ operation: row.deleted ? 'restore' : 'delete', key: row.name, resource: row.resource })">{{ row.deleted ? 'Restore' : 'Delete' }}</Button>
         </div></td></tr>
-        <tr v-if="!visibleRecords.length"><td colspan="4" class="empty-state">{{ busy ? 'Loading secrets…' : error ? 'Secrets could not be loaded. Try Refresh.' : 'No secrets in this context yet.' }}</td></tr>
+        <tr v-if="!visibleRecords.length"><td colspan="4" class="empty-state">{{ busy ? 'Loading secrets…' : error ? 'Secrets could not be loaded. Try Refresh.' : nameFilter ? 'No matching secrets.' : 'No secrets in this context yet.' }}</td></tr>
       </tbody></table></div>
       <Dialog :open="Boolean(historyName)" @update:open="!$event && closeHistory()">
         <DialogContent class="secret-history-dialog">
@@ -268,6 +292,8 @@ onDeactivated(reset); onBeforeUnmount(reset)
   </section>
 </template>
 <style scoped>
+.secret-search { display:flex; gap: .75rem; flex-wrap:wrap; }
+.secret-search input { flex:1 1 11rem; min-width:0; }
 .secrets-panel{display:grid;grid-template-columns:minmax(0,1fr);gap:1rem;min-width:0;padding:1.5rem}.context-summary{display:grid;gap:.3rem;padding:.75rem 1rem;background:var(--background);border-radius:.35rem}.context-summary span{font-size:.85rem}.context-path{font-family:monospace;overflow-wrap:anywhere}.controls select{width:100%;min-width:0;max-width:100%}.controls label{min-width:0;max-width:100%}.secret-table{min-width:0;max-width:100%;overflow-x:auto}.secret-table:focus-visible{outline:2px solid var(--ring);outline-offset:2px}.secrets-panel header,.controls{display:flex;gap:.75rem;align-items:end;flex-wrap:wrap}.secrets-panel header{justify-content:space-between}.controls label{display:grid;gap:.3rem}select{min-height:2.5rem;padding:.5rem .75rem;border:1px solid var(--border);border-radius:.35rem;background:var(--background);color:inherit}table{width:100%;border-collapse:collapse}th,td{text-align:left;vertical-align:top;padding:1rem;border-bottom:1px solid var(--border)}small{display:block;color:var(--muted-foreground)}.confirmation{padding:1rem;border:1px solid var(--border);border-radius:.5rem}.secret-name{min-width:12rem}.row-reveal{margin-top:.6rem;max-width:32rem;white-space:normal}.row-reveal output{display:block;font-family:monospace;overflow-wrap:anywhere;user-select:all}.row-reveal small{margin-top:.35rem}pre{white-space:pre-wrap}p{margin:0}h2,h3{margin:0}
 .login-mapping{width:100%;display:grid;gap:.5rem}.controls .mapping-toggle{display:flex;gap:.5rem;align-items:center}.login-fields{display:grid;gap:.4rem;margin-top:.6rem}.login-field{display:grid;grid-template-columns:6rem minmax(5rem,1fr) 2.5rem 2.5rem;align-items:center;gap:.4rem}.field-label{display:flex;align-items:center;gap:.35rem;font-size:.8rem}.login-field output{font-family:monospace;overflow-wrap:anywhere;white-space:normal;user-select:all}.masked-value{letter-spacing:.12em}.secret-name:has(.login-fields){min-width:24rem}
 .secrets-panel header{align-items:center;padding-bottom:.5rem}.secrets-panel h2{font-size:1.125rem;font-weight:600}.secrets-panel header p,.scope-help,.editor-help{color:var(--muted-foreground);font-size:.875rem;line-height:1.6}.scope-controls{align-items:end}.scope-controls label{min-width:10rem}.scope-controls .checkout-select{flex:1;max-width:40rem}.controls label{font-size:.875rem;font-weight:500}.context-summary{padding:1rem 1.25rem}.context-summary span{color:var(--muted-foreground)}.editor-title{font-size:1rem;font-weight:600;border-top:1px solid var(--border);padding-top:1.5rem;margin-top:.25rem}.secret-editor>label{flex:1 1 12rem}.secret-editor{gap:1rem}.editor-help{max-width:85ch}.secret-table{border:1px solid var(--border);border-radius:.5rem}.secret-table th{font-size:.75rem;font-weight:600;color:var(--muted-foreground);background:var(--muted)}.secret-table tbody tr:last-child td{border-bottom:0}.row-actions{gap:.5rem;align-items:center}.secret-name code{overflow-wrap:anywhere}.secret-table .empty-state{text-align:center;padding:2.5rem 1rem;color:var(--muted-foreground)}.scope-footer{border-top:1px solid var(--border);padding-top:.75rem}.scope-footer button{white-space:normal;text-align:left}.secret-history-dialog{max-width:36rem}.history-list{max-height:55vh;overflow:auto}.history-version{padding:1rem 0;border-bottom:1px solid var(--border)}.history-version:first-child{padding-top:0}.history-version>div{display:flex;justify-content:space-between;gap:1rem}.history-version span,.history-version time{font-size:.875rem;color:var(--muted-foreground)}.history-version time{display:block;margin-top:.35rem}select:focus-visible{outline:2px solid var(--ring);outline-offset:2px}

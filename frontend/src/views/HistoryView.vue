@@ -22,7 +22,7 @@ const rows = computed(() =>
 )
 </script>
 <template>
-  <div class="workspace-surface">
+  <div class="workspace-surface history-inventory">
     <div class="workspace-toolbar">
       <div class="search-field">
         <Search :size="16" /><Input

@@ -135,3 +135,12 @@ it('drops buffered job output when a poll reports session expiry without retryin
   expect(state.dialog).toBe('signin')
   expect(actions).toBe(1)
 })
+
+it('session expiry dismisses the active secrets checkout before another sign-in', async () => {
+  state.session = { signed_in: true, password_set: true }
+  state.dialog = 'quick-secrets'
+  vi.stubGlobal('fetch', () => Response.json({ signed_in: false, password_set: true }))
+  await loadSession()
+  expect(state.dialog).toBe('signin-secrets')
+  expect(state.dialogError).toContain('choose a checkout again')
+})

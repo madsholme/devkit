@@ -14,6 +14,7 @@ import { Checkbox } from '@madsholme/ui/checkbox'
 import { state, confirmationInfo, runAction, signIn, loadLogs, visibleLogs } from '../dashboard'
 import CreateProjectForm from './CreateProjectForm.vue'
 import DetailsPanel from './DetailsPanel.vue'
+import QuickSecrets from '../v2/QuickSecrets.vue'
 import SystemPanel from './SystemPanel.vue'
 import CopyButton from './CopyButton.vue'
 import InventoryNotice from './InventoryNotice.vue'
@@ -35,22 +36,26 @@ const customUrl = computed(() =>
 const output = ref<HTMLElement>()
 const titles: Record<string, string> = {
   'create-project': 'Create Project',
+  'signin-secrets': 'Sign in to access secrets',
   signin: 'Sign in',
   action: 'Confirm action',
   job: 'Action output',
   details: 'Container details',
   logs: 'Logs',
   pair: 'Pair device',
+  'quick-secrets': 'Secrets',
   system: 'System monitor',
 }
 const descriptions: Record<string, string> = {
   'create-project': 'Start a new project from the devkit template.',
+  'signin-secrets': 'Use your dashboard password to choose a checkout.',
   signin: 'Sign in to manage this host. Your session lasts seven days.',
   action: 'Review this operation before continuing.',
   job: 'Live output from the devkit CLI. Closing this dialog does not cancel the job.',
   details: 'Container configuration, health and masked environment values.',
   logs: 'Recent container output. Follow to stream new lines.',
   pair: 'Connect one phone or computer to T3 Code.',
+  'quick-secrets': 'Choose a checkout to copy or reveal its effective secrets.',
   system:
     'Host resources and container usage. Container and process sampling runs while this view is open.',
 }
@@ -115,6 +120,7 @@ const qrPath = computed(
     ><DialogContent
       :class="[
         'dashboard-dialog',
+        { 'quick-secrets-dialog': state.dialog === 'quick-secrets' },
         { 'wide-dialog': ['system', 'logs', 'details', 'job'].includes(state.dialog) },
       ]"
       :show-close="!state.pending"
@@ -124,7 +130,7 @@ const qrPath = computed(
         ><DialogTitle>{{ title }}</DialogTitle
         ><DialogDescription>{{ descriptions[state.dialog] }}</DialogDescription></DialogHeader
       ><InventoryNotice :text="state.dialogError" error />
-      <form v-if="state.dialog === 'signin'" class="dialog-form" @submit.prevent="signIn(password)">
+      <form v-if="state.dialog === 'signin' || state.dialog === 'signin-secrets'" class="dialog-form" @submit.prevent="signIn(password)">
         <label for="signin-password">Dashboard password</label
         ><Input
           id="signin-password"
@@ -246,6 +252,7 @@ const qrPath = computed(
         ><p class="path">{{ state.logTitle }}</p>
         <DetailsPanel
       /></template>
+      <QuickSecrets v-else-if="state.dialog === 'quick-secrets'" />
       <SystemPanel v-else-if="state.dialog === 'system'" />
       <template v-else-if="state.dialog === 'pair'"
         ><template v-if="state.pairing"
@@ -282,7 +289,7 @@ const qrPath = computed(
           Asking T3 Code for a pairing link…
         </p></template
       >
-      <DialogFooter v-if="!['signin', 'action', 'create-project'].includes(state.dialog)"
+      <DialogFooter v-if="!['signin', 'signin-secrets', 'action', 'create-project'].includes(state.dialog)"
         ><Button variant="outline" @click="state.dialog = ''">Close</Button></DialogFooter
       ></DialogContent
     ></Dialog

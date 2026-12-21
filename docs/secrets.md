@@ -2,6 +2,15 @@
 
 Devkit stores development passwords in a managed OpenBao instance. An agent can save or generate a password through the CLI; you find, reveal and copy it in the project's **Secrets** tab. Settings → Secrets contains vault status, cleanup, encrypted backups, integration credentials and agent skill repair.
 
+In [WebUI v2](dashboard.md#webui-v2), choose **Secrets** in the sidebar or
+the key in the phone header. Search by project, path or branch and select the
+checkout. Filter by secret name to find effective values including inherited
+ones. **Copy** retrieves just the requested field without showing it. The
+clipboard may retain it. **Reveal** displays it for up to 30 seconds. Changing
+the name filter, changing checkout or closing the picker clears the reveal.
+Use **Manage secrets** for that worktree or the key beside a project for its
+shared secrets. Check the selected scope before choosing **Add or update**.
+
 This is a trusted single-user development host. Project operations validate scope and cannot address system credentials. An unrestricted process running as your user, or with Docker access, is still trusted; this is not isolation between hostile agents. Existing T3, Codex, Claude Code, Git and SSH workflows remain in place.
 
 ## How the vault and Devkit work together

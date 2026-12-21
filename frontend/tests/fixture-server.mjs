@@ -386,6 +386,39 @@ const fixtures = {
     expires: new Date(Date.now() + 600000).toISOString(),
   },
 }
+// Optional interactive comparison of both embedded dashboards without a configured host.
+const demo = process.argv.includes('--demo')
+if (demo) {
+  fixtures.overview.host.name = 'Demo host'
+  fixtures.overview.host.running_containers = fixtures.containers.containers.filter(c => c.status !== 'exited').length
+  for (const [i, name] of ['cloud-api', 'dashboard', 'forge', 'mobile-app', 'orbit', 'vault'].entries()) {
+    const path = '/home/demo/Work/' + name
+    fixtures.projects.projects.push({
+      name, path, worktrees: [],
+      main: { ...fixtures.projects.projects[1].main, path, project: name, worktree_key: name,
+        branch: i === 2 ? 'feature/login' : 'main', changes: i % 2 ? i : 0 },
+    })
+  }
+  fixtures.resources.history.forEach((point, i) => {
+    point.cpu += Math.sin(i * 17) * 3 + Math.cos(i * 66) * 3 + i * 0.25
+    point.mem_used += Math.round((Math.sin(i * 0.67) + Math.sin(i * 3) * 0.65 + i * 0.07) * 4e8)
+  })
+}
+
+function demoSecrets(q) {
+  const item = fixtures.projects.projects.find(p => [p.main, ...p.worktrees].some(t => t.path === q.root))
+  if (!item || !['context', 'list', 'get', 'history'].includes(q.operation)) return
+  const context = { root: q.root, project: item.name, worktree: q.root, branch: item.name + '-branch' }
+  const records = ['demo-admin', 'API_KEY', 'DATABASE_PASSWORD'].map((name, i) => ({
+    name, type: i === 0 ? 'login' : 'value', resource: item.name, scope: 'project',
+    inherited: q.scope !== 'project', effective: true, version: 1, updated: now, deleted: false,
+  }))
+  return {
+    context, records, counts: { [item.name]: records.length },
+    ...(q.operation === 'get' && q.reveal ? { value: q.field === 'username' ? 'demo' : 'synthetic-only' } : {}),
+  }
+}
+
 const session = (signed) => ({
   signed_in: Boolean(signed),
   password_set: true,
@@ -481,10 +514,13 @@ createServer(async (req, res) => {
         return res.end('Sign in first.')
       }
       const generation = req.headers.cookie.match(/(?:^|; )secretGeneration=(\d+)/)?.[1]
-      if (endpoint === 'secrets' && generation) {
+      if (endpoint === 'secrets' && (generation || demo)) {
         let body = ''
         for await (const chunk of req) body += chunk
-        return json(secretFixture(JSON.parse(body), generation))
+        const data = demo ? demoSecrets(JSON.parse(body)) : secretFixture(JSON.parse(body), generation)
+        if (data) return json(data)
+        res.writeHead(400)
+        return res.end('The demo only supports reading sample project secrets.')
       }
       if (endpoint === 'action') return json({ id: 'fixture-job', title: 'Synthetic action' })
     }

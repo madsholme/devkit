@@ -9,7 +9,7 @@ import ActionButton from '../components/ActionButton.vue'
 const preview = (name: string) => state.overview?.previews.find((p) => p.name === name)
 </script>
 <template>
-  <div class="workspace-surface" data-inventory>
+  <div class="workspace-surface worktree-inventory" data-inventory>
     <Table
       ><TableHeader
         ><TableRow

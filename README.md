@@ -110,6 +110,10 @@ password with `devkit web password` for actions, container details and logs. For
 in the new folder; see
 [Project recipe](docs/projects.md) for your own apps and [Host setup](docs/setup.md) for details.
 
+To compare dashboards, choose **Settings → Open WebUI v2** or visit
+`https://devkit.<your domain>/?ui=v2`. [WebUI v2](docs/dashboard.md#webui-v2)
+opens alongside the classic dashboard with phone navigation and quick access to project secrets.
+
 On an older host, rerun `./bootstrap.sh` from the updated bundle to prepare the
 [private credentials directory](docs/setup.md#private-runtime-directory) before Docker starts at boot.
 After a reboot, run `devkit vault unseal` for each required share. Devkit

@@ -227,6 +227,16 @@ boot) are actually served with the correct content type and caching. Release bun
 continue to build directly with Go, using these checked-in assets. Do not hand-edit
 `web/dist/`. The standard-library-only backend and its auth/ownership tests remain intact.
 
+### Compare the dashboards locally
+
+After the frontend build, run `PORT=4197 node frontend/tests/fixture-server.mjs --demo`.
+Open [classic](http://127.0.0.1:4197/#/projects) and
+[WebUI v2](http://127.0.0.1:4197/?ui=v2#/projects) in separate tabs.
+This loopback-only server uses synthetic projects and read-only sample secrets.
+Use `demo-password` for the demo sign-in. Never enter real credentials.
+Stop it with Ctrl+C. The Playwright suite uses the normal fixtures without
+`--demo` and tests both interfaces, including session and checkout boundaries.
+
 ### Dashboard pre-commit hook
 
 After installing frontend dependencies, enable the versioned hook once per trusted clone

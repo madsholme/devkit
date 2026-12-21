@@ -84,7 +84,7 @@ let jobPoll: AbortController | undefined
 let diagnostic: AbortController | undefined
 let sessionGeneration = 0
 function viewingPrivateOutput() {
-  return state.dialog === 'details' || state.dialog === 'logs' || state.dialog === 'job'
+  return state.dialog === 'quick-secrets' || state.dialog === 'details' || state.dialog === 'logs' || state.dialog === 'job'
 }
 function startDiagnostic() {
   diagnostic?.abort()
@@ -104,8 +104,11 @@ watch(
     if (signedIn || !viewingPrivateOutput()) return
     if (state.session.password_set) {
       const job = state.dialog === 'job'
-      openDialog('signin')
-      state.dialogError = job
+      const secrets = state.dialog === 'quick-secrets'
+      openDialog(secrets ? 'signin-secrets' : 'signin')
+      state.dialogError = secrets
+        ? 'Your session expired. Sign in to choose a checkout again.'
+        : job
         ? 'Your session expired. Check the job outcome before retrying.'
         : 'Your session expired. Sign in, then open details or logs again.'
     } else state.dialog = ''
@@ -241,7 +244,7 @@ export async function signIn(password: string) {
   try {
     await post('login', { password })
     await loadSession()
-    state.dialog = ''
+    state.dialog = state.dialog === 'signin-secrets' && state.session.signed_in ? 'quick-secrets' : ''
     await refresh()
   } catch (error) {
     state.dialogError = errorMessage(error)

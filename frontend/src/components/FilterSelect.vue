@@ -8,7 +8,7 @@ const model = defineModel<string>({ default: '' })
     :model-value="model || 'all'"
     @update:model-value="model = $event === 'all' ? '' : String($event)"
     ><SelectTrigger :aria-label="label" class="filter-select"
-      ><SelectValue :placeholder="label" /></SelectTrigger
+      ><slot /><SelectValue :placeholder="label" /></SelectTrigger
     ><SelectContent
       ><SelectItem v-for="option in options" :key="option.value" :value="option.value || 'all'">{{
         option.label

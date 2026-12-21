@@ -1,15 +1,19 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { FolderGit2, GitBranch, ArrowUpRight } from 'lucide-vue-next'
+import { computed, ref, watch } from 'vue'
+import { List, LayoutGrid, Filter, FolderGit2, GitBranch, ArrowUpRight } from 'lucide-vue-next'
 import InventoryToolbar from '../components/InventoryToolbar.vue'
 import { Badge } from '@madsholme/ui/badge'
 import { Table, TableHeader, TableHead, TableBody, TableRow, TableCell } from '@madsholme/ui/table'
 import { state, filters } from '../dashboard'
-import { home, wordsMatch, up, commitSubject } from '../format'
+import { home, store, wordsMatch, up, commitSubject } from '../format'
 import { projectInventories } from '../projects'
 import { projectLocation } from '../project-inventory'
 import InventoryNotice from '../components/InventoryNotice.vue'
 import FilterSelect from '../components/FilterSelect.vue'
+import { webuiV2 } from '../webui'
+import ProjectRows from '../v2/ProjectRows.vue'
+const grid = ref(store.get('v2.grid') === 'true')
+watch(grid, value => store.set('v2.grid', String(value)))
 const projectFilter = ref('')
 const projects = computed(() =>
   projectInventories.value.filter((item) =>
@@ -45,11 +49,11 @@ function resetFilters() {
         .join(' ')
     "
   />
-  <div class="workspace-surface project-directory" data-inventory>
+  <div :class="webuiV2 ? 'v2-directory' : 'workspace-surface project-directory'" data-inventory>
     <InventoryToolbar
       v-model="filters.projects"
       resource="project"
-      placeholder="Find a project or branch…"
+      :placeholder="webuiV2 ? 'Search projects or branches' : 'Find a project or branch…'"
       :shown="projects.length"
       :total="state.projects?.projects.length"
       :filtered="filtered"
@@ -63,16 +67,21 @@ function resetFilters() {
           { value: 'changes', label: 'With changes' },
           { value: 'linked', label: 'Linked worktrees' },
         ]"
-      />
+      ><Filter v-if="webuiV2" :size="16" /></FilterSelect>
+      <div v-if="webuiV2" class="v2-view" role="group" aria-label="Project layout">
+        <button aria-label="List view" :aria-pressed="!grid" @click="grid = false"><List /></button>
+        <button aria-label="Grid view" :aria-pressed="grid" @click="grid = true"><LayoutGrid /></button>
+      </div>
     </InventoryToolbar>
-    <p class="directory-note">
+    <p v-if="!webuiV2 || (state.projects && !state.projects.directory)" class="directory-note">
       {{
         state.projects?.directory
           ? `Projects in ${home(state.projects.directory)}`
           : 'Set projects_dir in the host configuration to discover project folders.'
       }}
     </p>
-    <Table v-if="projects.length">
+    <ProjectRows v-if="webuiV2 && projects.length" :projects="projects" :grid="grid" />
+    <Table v-else-if="projects.length">
       <TableHeader
         ><TableRow
           ><TableHead>Project</TableHead><TableHead>Main checkout</TableHead
@@ -171,7 +180,7 @@ function resetFilters() {
       </p>
     </div>
   </div>
-  <p class="note below-note">
+  <p v-if="!webuiV2" class="note below-note">
     Open a project to explore its worktrees and runtimes. Resources without a unique project mapping
     remain in the global inventories.
   </p>

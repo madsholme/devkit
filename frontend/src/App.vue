@@ -4,45 +4,24 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   FolderGit2,
   FolderPlus,
+  Plus,
   Container,
   Monitor,
   GitBranch,
   History,
   Eye,
   RefreshCw,
-  Settings,
   LogIn,
-  LogOut,
-  Palette,
   Cpu,
   MemoryStick,
   HardDrive,
   Activity,
-  ExternalLink,
-  QrCode,
-  Server,
 } from 'lucide-vue-next'
 import { TopNavigation, MobileNavigation, SkipLink, type NavGroup } from '@madsholme/ui/shell'
-import { useThemeState } from '@madsholme/ui/theme'
-import { themes, type ThemePreference } from '@madsholme/themes'
 import { Button } from '@madsholme/ui/button'
 import { Badge } from '@madsholme/ui/badge'
 import { Progress } from '@madsholme/ui/progress'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuCheckboxItem,
-  DropdownMenuTrigger,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubTrigger,
-  DropdownMenuSubContent,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-} from '@madsholme/ui/dropdown-menu'
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@madsholme/ui/tooltip'
+import { TooltipProvider } from '@madsholme/ui/tooltip'
 import {
   state,
   tabs,
@@ -50,20 +29,23 @@ import {
   startPolling,
   refresh,
   openDialog,
-  signOut,
-  pairDevice,
   type Tab,
 } from './dashboard'
-import { bytes, percent, safeURL, store } from './format'
-import { themeController } from './theme'
+import { bytes, percent, store, home } from './format'
+import SettingsMenu from './components/SettingsMenu.vue'
+import HostStatus from './components/HostStatus.vue'
+import NavigationV2 from './v2/NavigationV2.vue'
+import SystemSummary from './v2/SystemSummary.vue'
+import { webuiV2 } from './webui'
 import InventoryNotice from './components/InventoryNotice.vue'
 import DashboardDialogs from './components/DashboardDialogs.vue'
 const route = useRoute()
 const router = useRouter()
 const mobileOpen = ref(false)
-const compact = ref(store.get('compact') === 'true')
-watch(compact, value => store.set('compact', String(value)))
-const theme = useThemeState(themeController)
+const compactKey = webuiV2 ? 'v2.compact' : 'compact'
+const compact = ref(store.get(compactKey) === 'true')
+watch(compact, value => store.set(compactKey, String(value)))
+
 const pages = {
   projects: {
     title: 'Projects',
@@ -123,7 +105,7 @@ watch(
     const tab = path.split('/')[1] as Tab
     if (tabs.includes(tab)) {
       state.tab = tab
-      store.set('tab', tab)
+      store.set(webuiV2 ? 'v2.tab' : 'tab', tab)
       mobileOpen.value = false
       void refresh()
     }
@@ -132,7 +114,8 @@ watch(
 )
 watch(
   () => state.overview?.host.name,
-  (name) => (document.title = `${name || 'devkit'} · devkit`)
+  (name) => (document.title = `${name || 'devkit'} · ${webuiV2 ? 'devkit WebUI v2' : 'devkit'}`),
+  { immediate: true }
 )
 const sample = currentSample
 const metrics = computed(() => [
@@ -190,6 +173,10 @@ async function shortcut(event: KeyboardEvent) {
     !(event.target as HTMLElement).closest('input,textarea,select,[contenteditable],[role=dialog]')
   ) {
     event.preventDefault()
+    if (webuiV2) {
+      const field = document.querySelector<HTMLInputElement>('#main-content .search-field input, #main-content [aria-label="Filter secret names"]')
+      if (field) return field.focus()
+    }
     await router.push('/previews')
     await nextTick()
     document.querySelector<HTMLInputElement>('#preview-search')?.focus()
@@ -212,7 +199,9 @@ onBeforeUnmount(() => {
   <TooltipProvider
     ><div class="sd-app-shell" :class="{ compact }">
       <SkipLink @click.prevent="focusMain" />
-      <header class="site-header">
+      <NavigationV2 v-if="webuiV2" v-model:compact="compact" :pages="pages"
+        :counts="inventoryCounts" :failures="failureCount" :busy="busy" />
+      <header v-else class="site-header">
         <div class="shell-container header-inner">
           <RouterLink to="/projects" class="brand" aria-label="devkit projects"
             ><img src="/logo.svg" alt="" /><span>devkit</span></RouterLink
@@ -236,113 +225,13 @@ onBeforeUnmount(() => {
             data-site-header-interactive
             @click="openDialog('signin')"
             ><LogIn :size="15" /><span class="signin-label">Sign in</span></Button
-          ><DropdownMenu :modal="false"
-            ><DropdownMenuTrigger as-child
-              ><Button
-                variant="ghost"
-                size="icon"
-                aria-label="Settings"
-                data-site-header-interactive
-                ><Settings :size="18" /></Button></DropdownMenuTrigger
-            ><DropdownMenuContent align="end" class="settings-menu"
-              ><DropdownMenuLabel>{{
-                state.session.signed_in ? 'Signed in to this host' : 'Read-only access'
-              }}</DropdownMenuLabel>
-              <p v-if="!state.session.password_set" class="menu-help">
-                Run <code>devkit web password</code> on the host to enable actions.
-              </p>
-              <DropdownMenuItem @select="router.push('/settings/secrets')">Secrets</DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuCheckboxItem v-model="compact">Compact layout</DropdownMenuCheckboxItem>
-              <DropdownMenuSub
-                ><DropdownMenuSubTrigger><Palette :size="16" />Theme</DropdownMenuSubTrigger
-                ><DropdownMenuSubContent class="theme-menu"
-                  ><DropdownMenuRadioGroup
-                    :model-value="theme.preference.value"
-                    @update:model-value="theme.select($event as ThemePreference)"
-                    ><DropdownMenuRadioItem value="system">Match system</DropdownMenuRadioItem
-                    ><DropdownMenuRadioItem
-                      v-for="choice in themes"
-                      :key="choice.key"
-                      :value="choice.key"
-                      >{{ choice.label }}</DropdownMenuRadioItem
-                    ></DropdownMenuRadioGroup
-                  ></DropdownMenuSubContent
-                ></DropdownMenuSub
-              ><DropdownMenuItem
-                v-if="state.session.signed_in"
-                :disabled="state.pending"
-                @select="signOut"
-                ><LogOut :size="16" />Sign out</DropdownMenuItem
-              ><DropdownMenuItem
-                v-else-if="state.session.password_set"
-                @select="openDialog('signin')"
-                ><LogIn :size="16" />Sign in</DropdownMenuItem
-              ></DropdownMenuContent
-            ></DropdownMenu
-          >
+          ><SettingsMenu v-model="compact" />
         </div>
       </header>
       <main id="main-content" tabindex="-1" class="shell-container operator-workspace">
-        <div class="host-line">
-          <div class="host-identity">
-            <Server :size="16" /><strong>{{ state.overview?.host.name || 'devkit host' }}</strong
-            ><span class="muted">{{ state.overview?.host.domain }}</span>
-          </div>
-          <div class="host-services">
-            <template v-for="service in state.overview?.host.services || []" :key="service.name"
-              ><Tooltip
-                ><TooltipTrigger as-child
-                  ><a
-                    v-if="safeURL(service.url)"
-                    :href="safeURL(service.url)"
-                    target="_blank"
-                    rel="noopener"
-                    class="service-link"
-                    ><span
-                      class="status-dot"
-                      :class="service.status === 'up' ? 'is-up' : 'is-down'" />{{ service.name
-                    }}<ExternalLink :size="12" /></a
-                  ><span v-else tabindex="0" class="service-link"
-                    ><span
-                      class="status-dot"
-                      :class="service.status === 'up' ? 'is-up' : 'is-down'"
-                    />{{ service.name }}</span
-                  ></TooltipTrigger
-                ><TooltipContent
-                  ><p>{{ service.name }} · {{ service.status }}</p>
-                  <p>{{ service.detail }}</p>
-                  <p v-if="service.name === 'Traefik'">
-                    Certificate: {{ state.overview?.host.certificate_expires }}
-                  </p></TooltipContent
-                ></Tooltip
-              ><Badge
-                v-if="service.name === 'Traefik' && (state.overview!.host.certificate_days == null || state.overview!.host.certificate_days < 21)"
-                variant="warning"
-                >Certificate
-                {{
-                  state.overview!.host.certificate_days == null
-                    ? 'unavailable'
-                    : state.overview!.host.certificate_days < 0
-                    ? 'expired'
-                    : `expires in ${state.overview!.host.certificate_days}d`
-                }}</Badge
-              ></template
-            ><Button
-              v-if="
-                state.session.signed_in &&
-                state.session.pair &&
-                state.overview?.host.services.some((s) => s.name === 'T3 Code' && s.status === 'up')
-              "
-              variant="ghost"
-              size="sm"
-              @click="pairDevice"
-              ><QrCode :size="15" />Pair device</Button
-            >
-          </div>
-        </div>
+        <HostStatus v-if="!webuiV2" />
         <button
-          class="system-summary"
+          v-if="!webuiV2" class="system-summary"
           aria-haspopup="dialog"
           aria-label="Open system monitor"
           @click="openDialog('system')"
@@ -366,12 +255,12 @@ onBeforeUnmount(() => {
         <p v-if="reclaimable >= 5e9" class="note">
           {{ (reclaimable / 1e9).toFixed(1) }} GB of Docker data reclaimable
         </p>
-        <header v-if="route.name !== 'project' && route.name !== 'secrets-settings'" class="workspace-heading">
+        <header v-if="!webuiV2 && route.name !== 'project' && route.name !== 'secrets-settings'" class="workspace-heading">
           <div>
             <h1>
               <component :is="page.icon" :size="25" />{{ page.title
               }}<Badge v-if="state.tab === 'history' && failureCount" variant="destructive"
-                >{{ failureCount }} recent failures</Badge
+                >{{ failureCount }} recent {{ failureCount === 1 ? 'failure' : 'failures' }}</Badge
               >
             </h1>
             <p>{{ page.description }}</p>
@@ -390,6 +279,20 @@ onBeforeUnmount(() => {
             >
           </div>
         </header>
+        <template v-if="webuiV2 && !route.name">
+          <header class="v2-heading">
+            <div>
+              <h1>{{ page.title }}</h1>
+              <p v-if="state.tab === 'projects' && state.projects?.directory" class="path">{{ home(state.projects.directory) }}</p>
+              <p v-else-if="state.tab === 'history' && failureCount">{{ failureCount }} recent {{ failureCount === 1 ? 'failure' : 'failures' }}</p>
+            </div>
+            <Button v-if="state.tab === 'projects'" :disabled="state.pending || !state.projects?.directory"
+              @click="openDialog(state.session.signed_in ? 'create-project' : 'signin')">
+              <Plus :size="17" />New project
+            </Button>
+          </header>
+          <SystemSummary v-if="state.tab === 'projects'" />
+        </template>
         <InventoryNotice
           v-if="state.tab === 'previews' || state.tab === 'worktrees'"
           :text="state.overview?.warnings?.join(' ')"
@@ -410,7 +313,8 @@ onBeforeUnmount(() => {
               rel="noopener"
               >{{ state.overview.host.version }}</a
             ></span
-          ><span
+          ><a v-if="!webuiV2" :href="`/?ui=v2#${route.fullPath}`" target="_blank" rel="noopener">WebUI v2</a>
+          <span
             >{{ state.session.signed_in ? 'Signed in' : 'Read-only'
             }}<span class="footer-separator">·</span
             ><a href="https://github.com/steenfeldt/devkit" target="_blank" rel="noopener"

@@ -13,6 +13,10 @@ import { store } from './format'
 import { tabs } from './dashboard'
 import './theme'
 import './main.css'
+import { webuiV2 } from './webui'
+import './v2/layout.css'
+
+if (webuiV2) document.documentElement.classList.add('webui-v2')
 // Old shared links (#vms, #projects) remain accepted alongside Vue Router links.
 function normalizeHash() {
   if (/^#(projects|previews|containers|vms|worktrees|history)$/.test(location.hash))
@@ -20,10 +24,11 @@ function normalizeHash() {
 }
 normalizeHash()
 window.addEventListener('hashchange', normalizeHash)
-const saved = store.get('tab')
+const saved = store.get(webuiV2 ? 'v2.tab' : 'tab')
 const initial = tabs.includes(saved as (typeof tabs)[number]) ? saved : 'projects'
 const router = createRouter({
   history: createWebHashHistory(),
+  scrollBehavior: webuiV2 ? (_to, _from, saved) => saved || { top: 0 } : undefined,
   routes: [
     { path: '/', redirect: `/${initial}` },
     { path: '/projects', component: ProjectsView },

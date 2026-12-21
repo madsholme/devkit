@@ -1,5 +1,32 @@
 # Dashboard
 
+## WebUI v2
+
+The usual dashboard URL opens classic. Choose **Settings → Open WebUI v2** or the
+**WebUI v2** footer link to open the same view in another tab. The URL puts
+`?ui=v2` before the hash, for example `https://devkit.<domain>/?ui=v2#/projects`.
+Use **Classic UI** in the sidebar or the phone's **More** menu to go back in a new tab.
+Both tabs use the same host, sign-in session and data. Changes you make in either
+tab affect the same resources. Each version remembers its own theme, compact
+layout and last global view.
+
+- On desktop, use the sidebar. On phones, use the bottom bar and **More** for
+  Worktrees, History and the system monitor. Tap the metrics on Projects to open
+  the monitor. A dash means data has not arrived. The container ratio is omitted
+  if inventory is missing or its total is below the host's running count.
+- Search Projects by name, path, branch or runtime. Switch between list and grid.
+  The amber count includes local changes across all checkouts. Open a resource
+  count to see the matching project section. Press `/` to focus the current search
+  field or open preview search on pages without one.
+- Use **Secrets** in the sidebar or the key in the phone header to choose a
+  checkout and [find or copy a credential](secrets.md). The key beside a
+  project opens its shared secrets directly.
+- Settings includes the same SwiftDesign quick picker as PlayWarden. Choose
+  **System**, **RN**, **RN Light** or **SW Light** to preview a theme while
+  keeping the menu open. **All themes** includes the default v2 **Light** palette.
+
+## Classic dashboard
+
 https://devkit.<domain> is titled with the host's name (its hostname, or `name` in the host config)
 and preview domain, and shows whether the harness (e.g. T3) and Traefik are up; the certificate
 appears there only when it expires within three weeks. The header offers sign-in, and the gear menu holds sign-out and the theme;
