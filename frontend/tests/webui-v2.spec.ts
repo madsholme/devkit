@@ -681,3 +681,85 @@ test('preview secret counts open only the exact worktree in place on desktop and
   await expect(page).toHaveURL(/#\/previews$/)
   await expect.poll(() => lists).toEqual([main + ':worktree', main + '-review:worktree'])
 })
+
+test('container and VM counts open only uniquely mapped worktrees, even on the same branch', async ({ page, context }) => {
+  await context.addCookies([{ name: 'fixture', value: 'signed', url: 'http://127.0.0.1:4178' }])
+  await page.route('**/api/projects*', async route => {
+    const data = await (await route.fetch()).json()
+    data.projects[0].worktrees[0].branch = 'main'
+    await route.fulfill({ json: data })
+  })
+  const main = '/home/demo/Work/atlas'
+  const lists: string[] = []
+  const counts: string[] = []
+  await page.route('**/api/secrets', async route => {
+    const { operation, root, scope } = route.request().postDataJSON()
+    expect(['context', 'list']).toContain(operation)
+    if (!scope) counts.push(root)
+    if (operation === 'list') lists.push(root + ':' + scope)
+    await route.fulfill({ json: {
+      context: { project: 'p', root, worktree: root === main ? 'w' : 'review' },
+      counts: { p: 7, w: 0, review: 2 },
+      resources: [
+        { id: 'w', kind: 'worktree', state: 'active', path: main },
+        { id: 'review', kind: 'worktree', state: 'active', path: main + '-review' },
+      ], records: [],
+    } })
+  })
+  await page.goto('/#/containers')
+  const count = (name: string) => page.getByRole('button', { name: 'Local secrets for ' + name + ' ·' })
+  await expect(count('atlas-db')).toHaveText('0 secrets')
+  await expect(count('atlas-web')).toHaveText('0 secrets')
+  await expect(count('atlas-search-web')).toHaveText('2 secrets')
+  await expect(page.getByRole('button', { name: /Local secrets for/ })).toHaveCount(3)
+  expect(lists).toEqual([])
+  await count('atlas-search-web').click()
+  const dialog = page.getByRole('dialog', { name: 'Worktree secrets' })
+  await expect(dialog).toContainText('atlas-review')
+  await expect.poll(() => lists).toEqual([main + '-review:worktree'])
+  await page.keyboard.press('Escape')
+  await expect(page).toHaveURL(/#\/containers$/)
+  await page.goto('/#/vms')
+  await page.setViewportSize({ width: 360, height: 800 })
+  await expect(count('atlas-lab')).toHaveText('0 secrets')
+  await expect(count('atlas-search-lab')).toHaveText('2 secrets')
+  await expect(count('atlas-shared')).toHaveCount(0)
+  await count('atlas-lab').click()
+  await expect(dialog).toContainText('~/Work/atlas')
+  await expect.poll(() => lists).toEqual([main + '-review:worktree', main + ':worktree'])
+  expect(counts.filter(root => root === main)).toHaveLength(1)
+  await page.keyboard.press('Escape')
+  await expect(page).toHaveURL(/#\/vms$/)
+})
+
+test('a VM remapping closes worktree secrets without loading the replacement checkout', async ({ page, context }) => {
+  await page.clock.install()
+  await context.addCookies([{ name: 'fixture', value: 'signed', url: 'http://127.0.0.1:4178' }])
+  let moved = false
+  await page.route('**/api/vms*', async route => {
+    const data = await (await route.fetch()).json()
+    if (moved) data.vms[0].worktree_key = 'checkout-search'
+    await route.fulfill({ json: data })
+  })
+  const lists: string[] = []
+  await page.route('**/api/secrets', async route => {
+    const { operation, root } = route.request().postDataJSON()
+    if (operation === 'list') lists.push(root)
+    await route.fulfill({ json: { context: { project: 'p', worktree: 'w', root }, records: [] } })
+  })
+  await page.goto('/#/vms')
+  const count = page.getByRole('button', { name: /Local secrets for atlas-lab/ })
+  await expect(count).toHaveText('— secrets')
+  await count.click()
+  const dialog = page.getByRole('dialog', { name: 'Worktree secrets' })
+  await expect(dialog).toContainText('~/Work/atlas')
+  await expect.poll(() => lists).toEqual(['/home/demo/Work/atlas'])
+  moved = true
+  await page.clock.fastForward(11000)
+  await expect(dialog).toHaveCount(0)
+  await expect(count).toBeVisible()
+  expect(lists).toEqual(['/home/demo/Work/atlas'])
+  await context.clearCookies()
+  await page.clock.fastForward(11000)
+  await expect(count).toHaveCount(0)
+})

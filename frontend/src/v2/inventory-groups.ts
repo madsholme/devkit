@@ -39,7 +39,7 @@ export function inventoryGroups<T extends InventoryRow>(
   rows: T[], projects: ProjectInventory[], section: InventorySection, repositories: Repository[] = []
 ) {
   const owners = new Map<string, Group<T> | undefined>()
-  const branches = new Map<string, string>()
+  const checkouts = new Map<string, Checkout>()
   for (const inventory of projects) {
     if (section === 'history') break
     const { project } = inventory
@@ -56,7 +56,7 @@ export function inventoryGroups<T extends InventoryRow>(
     for (const scoped of inventory[section]) {
       const row = 'vm' in scoped ? scoped.vm : scoped.container
       owners.set(row.id, group)
-      if (scoped.checkout?.branch) branches.set(row.id, scoped.checkout.branch)
+      if (scoped.checkout) checkouts.set(row.id, scoped.checkout)
     }
   }
 
@@ -86,7 +86,7 @@ export function inventoryGroups<T extends InventoryRow>(
 
   const rank = (group: Group<T>) => group.path ? 0 : group.key === 'unassigned' ? 2 : 1
   const sorted = [...groups.values()].sort((a, b) => rank(a) - rank(b) || a.label.localeCompare(b.label))
-  return { groups: sorted, branches }
+  return { groups: sorted, checkouts }
 }
 
 function running(row: InventoryRow) {

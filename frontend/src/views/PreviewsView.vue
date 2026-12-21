@@ -26,8 +26,7 @@ import CopyButton from '../components/CopyButton.vue'
 import ActionButton from '../components/ActionButton.vue'
 import type { Preview } from '../types'
 import { localSecrets, secretCheckouts } from '../v2/secret-counts'
-import ProjectSecrets from '../components/ProjectSecrets.vue'
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@madsholme/ui/dialog'
+import WorktreeSecretsDialog from '../components/WorktreeSecretsDialog.vue'
 const expanded = reactive(new Set<string>())
 const router = useRouter()
 const orphans = computed(() => (state.overview?.repositories || []).filter((r) => r.orphans.length))
@@ -359,28 +358,11 @@ function timeLeft(expires: string) {
       </template>
     </GroupedInventory>
   </div>
-  <Dialog :open="Boolean(secretsPreview)" @update:open="!$event && (secretsPreview = undefined)">
-    <DialogContent class="preview-secrets-dialog">
-      <DialogHeader>
-        <DialogTitle>Preview secrets</DialogTitle>
-        <DialogDescription>{{ secretsPreview?.name }} · Values stay hidden until you reveal or copy them.</DialogDescription>
-      </DialogHeader>
-      <ProjectSecrets v-if="secretsPreview && selectedSecretsCheckout && state.session.signed_in"
-        :key="selectedSecretsCheckout.path" :root="selectedSecretsCheckout.path"
-        :checkouts="[selectedSecretsCheckout]" default-scope="worktree" quick-access />
-    </DialogContent>
-  </Dialog>
+  <WorktreeSecretsDialog title="Preview secrets" :name="secretsPreview?.name"
+    :checkout="selectedSecretsCheckout" @close="secretsPreview = undefined" />
 </template>
 
 <style scoped>
-:global(.preview-secrets-dialog) {
-  width: calc(100vw - 2rem);
-  max-width: 72rem;
-  max-height: calc(100dvh - 2rem);
-  overflow-y: auto;
-}
-:global(.preview-secrets-dialog [data-slot="dialog-description"]) { overflow-wrap: anywhere; }
-
 .preview-name {
   min-width: 0;
   white-space: normal;

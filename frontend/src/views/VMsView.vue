@@ -5,6 +5,7 @@ import { Table, TableHeader, TableHead, TableBody, TableRow, TableCell } from '@
 import { filters, state } from '../dashboard'
 import { bytes } from '../format'
 import { webuiV2 } from '../webui'
+import RuntimeSecretCount from '../v2/RuntimeSecretCount.vue'
 import GroupedInventory from '../v2/GroupedInventory.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 import VMControls from '../components/VMControls.vue'
@@ -24,7 +25,7 @@ function displayName(display: string) {
   <InventoryNotice :text="state.vms?.warnings.join(' ')" />
   <div class="workspace-surface vm-inventory" :class="{ 'runtime-inventory': webuiV2 }" data-inventory>
     <GroupedInventory v-model="filters.vms" section="vms" :rows="machines">
-      <template #default="{ rows, branches }">
+      <template #default="{ rows, checkouts, path }">
         <Table>
           <TableHeader>
             <TableRow>
@@ -47,7 +48,7 @@ function displayName(display: string) {
                     <component :is="vm.display === 'headless' ? Terminal : Monitor" :size="webuiV2 ? 16 : 18" />
                     <strong>{{ vm.name }}</strong>
                   </div>
-                  <p v-if="branches.has(vm.id)" class="path">{{ branches.get(vm.id) }}</p>
+                  <p v-if="checkouts.get(vm.id)?.branch" class="path">{{ checkouts.get(vm.id)?.branch }}</p>
                   <p v-else-if="webuiV2 && vm.worktree_note" class="note">{{ vm.worktree_note }}</p>
                   <div v-if="!webuiV2" class="metadata">
                     <StatusBadge :status="vm.state" /><span>{{ displayName(vm.display) }}</span>
@@ -55,6 +56,8 @@ function displayName(display: string) {
                   <p class="note">
                     {{ vm.source === 'qemu' ? 'Standalone QEMU' : vm.source }}{{ vm.pid ? ' · PID ' + vm.pid : '' }}
                   </p>
+                  <RuntimeSecretCount v-if="path && state.session.signed_in && !vm.worktree_note"
+                    :name="vm.name" :project="path" :checkout="checkouts.get(vm.id)" />
                 </TableCell>
                 <TableCell v-if="webuiV2">
                   <StatusBadge :status="vm.state" />

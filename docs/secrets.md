@@ -13,8 +13,10 @@ is unavailable. Use **Refresh** to check for changes made elsewhere.
 
 When signed in, select the key count in **Projects** to open shared project
 secrets, or the count in **Worktrees** to open that checkout’s local secrets.
-**Previews** shows the same local count under **Source**. Select it to
-open the preview’s worktree dialog, which also includes inherited secrets.
+**Previews** and **Containers** show the same local count under **Source**.
+**Virtual machines** shows it below the VM name. The count appears only
+when Devkit can match a single worktree. Select it to open that worktree’s
+secrets, including inherited entries, without leaving the list.
 Zero is clickable too. Browsing these views requests count metadata without
 secret names or values.
 Choose **View secrets** on the exact checkout, then filter by name to find

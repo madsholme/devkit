@@ -24,12 +24,16 @@ layout and last global view.
   matching containers are running. **Open project** goes to that project's
   Containers tab. Outside Compose stacks stay separate even if their names match
   a project. Containers without a project appear under **Unassigned**.
+  When signed in, choose the key count under **Source** to open secrets
+  for the container’s exact worktree.
 - **Virtual machines** uses the same collapsible project sections and running
   counts as Containers. Filter by project, running status or display type.
   Search by VM name, project or branch. **Open project** goes to the project's
   Virtual machines tab when Devkit can identify the repository. Guests with
   missing or conflicting project claims appear under **Unassigned**. Expand
-  **Connections** on a guest to see its connection options.
+  **Connections** on a guest to see its connection options. When signed in,
+  choose the key count below the VM name to open its worktree secrets.
+  Containers and VMs without a unique worktree match have no key count.
 - **Previews** groups live and review previews by project and shows how many
   matching previews are running. Combine the project filter with mode, status,
   sharing or search. Expand a preview to inspect its services and history.

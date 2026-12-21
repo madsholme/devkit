@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { Container as ContainerIcon } from 'lucide-vue-next'
+import RuntimeSecretCount from '../v2/RuntimeSecretCount.vue'
 import GroupedInventory from '../v2/GroupedInventory.vue'
 import { Table, TableHeader, TableHead, TableBody, TableRow, TableCell } from '@madsholme/ui/table'
 import { filters, state } from '../dashboard'
@@ -13,7 +14,7 @@ import { webuiV2 } from '../webui'
   <InventoryNotice :text="state.containers?.warnings?.join(' ')" />
   <div class="workspace-surface containers-inventory runtime-inventory" data-inventory>
     <GroupedInventory v-model="filters.containers" section="containers" :rows="state.containers?.containers">
-      <template #default="{ rows, branches }">
+      <template #default="{ rows, checkouts, path }">
         <Table
           ><TableHeader
             ><TableRow
@@ -33,7 +34,7 @@ import { webuiV2 } from '../webui'
                 <p class="path" :title="container.id">{{ short(container.id) }}</p></TableCell
               ><TableCell :data-label="webuiV2 ? 'Source' : 'Project'">
                 <strong v-if="!webuiV2">{{ container.project || 'Unassigned' }}</strong>
-                <strong v-else-if="branches.has(container.id)">{{ branches.get(container.id) }}</strong>
+                <strong v-else-if="checkouts.get(container.id)?.branch">{{ checkouts.get(container.id)?.branch }}</strong>
                 <p class="note">
                   {{
                     container.preview ||
@@ -43,7 +44,10 @@ import { webuiV2 } from '../webui'
                       ? 'Managed by devkit'
                       : 'Outside devkit')
                   }}
-                </p></TableCell
+                </p>
+                <RuntimeSecretCount v-if="path && state.session.signed_in"
+                  :name="container.name" :project="path" :checkout="checkouts.get(container.id)" />
+              </TableCell
               ><TableCell data-label="Host → container ports"
                 ><code v-for="port in container.ports" :key="port" class="block">{{ port }}</code
                 ><span v-if="!container.ports.length" class="muted">No published ports</span></TableCell

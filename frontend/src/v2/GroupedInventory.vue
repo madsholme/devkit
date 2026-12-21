@@ -1,6 +1,7 @@
 <script setup lang="ts" generic="T extends InventoryRow">
 import { computed, ref, watch } from 'vue'
 import { ArrowUpRight, ChevronDown, FolderGit2, Layers } from 'lucide-vue-next'
+import type { Checkout } from '../types'
 import { state } from '../dashboard'
 import { webuiV2 } from '../webui'
 import { projectInventories } from '../projects'
@@ -42,7 +43,7 @@ const inventory = computed(() => {
   const rows = props.rows ?? []
   if (webuiV2) return inventoryGroups(rows, projectInventories.value, props.section,
     props.section === 'previews' ? state.overview?.repositories : undefined)
-  return { groups: [{ key: '', label: '', path: '', rows }], branches: new Map<string, string>() }
+  return { groups: [{ key: '', label: '', path: '', rows }], checkouts: new Map<string, Checkout>() }
 })
 const projectOptions = computed(() => [
   { value: '', label: 'All projects' },
@@ -58,7 +59,7 @@ const groups = computed(() => inventory.value.groups
   .filter(group => !project.value || project.value === group.key)
   .map(group => {
     const rows = group.rows.filter(row => matchesInventory(
-      row, group.label, 'id' in row ? inventory.value.branches.get(row.id) : undefined,
+      row, group.label, 'id' in row ? inventory.value.checkouts.get(row.id)?.branch : undefined,
       filters.value
     ))
     const canOpen = props.section !== 'secrets' || group.rows.some(row => 'main' in row && row.main && row.git)
@@ -185,7 +186,7 @@ function resetFilters() {
         <span>{{ section === 'secrets' ? 'Project secrets' : 'Open project' }}</span><ArrowUpRight :size="17" />
       </RouterLink>
     </header>
-    <slot v-if="!collapsed.has(group.key)" :rows="group.rows" :branches="inventory.branches" :path="group.path" />
+    <slot v-if="!collapsed.has(group.key)" :rows="group.rows" :checkouts="inventory.checkouts" :path="group.path" />
   </section>
   <slot v-if="!shown" name="empty" :filtered="filtered" />
 </template>
