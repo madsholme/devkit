@@ -11,7 +11,12 @@ export const secretCheckouts = computed(() => state.projects?.projects.flatMap(p
 
 export const inventorySecretCounts = ref(new Map<string, ReturnType<typeof secretCounts>>())
 
-// Share one inventory while navigating between Projects, Worktrees and Secrets.
+export function localSecrets(project: string, checkout: string) {
+  const count = inventorySecretCounts.value.get(project)?.worktrees.get(checkout)
+  return count === 1 ? '1 secret' : (count ?? '—') + ' secrets'
+}
+
+// Share one inventory while navigating between views with secret counts.
 export function watchSecretCounts(active: ComputedRef<boolean>) {
   // Refresh on entry, sign-in, checkout changes or explicit Refresh. Routine
   // inventory polling with identical checkouts should not re-query the broker.

@@ -268,6 +268,7 @@ test('preview groups preserve expansion, filters and links to the owning project
   await page.goto('/#/previews')
   const atlas = page.getByRole('region', { name: 'atlas', exact: true })
   await expect(atlas).toContainText('1 of 2 running')
+  await expect(atlas.getByRole('button', { name: /Local secrets for/ })).toHaveCount(0)
   await expect(page.getByRole('region', { name: 'beacon', exact: true })).toContainText('1 of 1 running')
   await atlas.getByRole('button', { name: 'atlas-main', exact: true }).click()
   await expect(atlas.locator('.service-table')).toBeVisible()
@@ -334,6 +335,7 @@ test('repository grouping never grants preview secrets for an absent checkout', 
   await page.goto('/#/previews')
   const atlas = page.getByRole('region', { name: 'atlas', exact: true })
   await expect(atlas).toContainText('2 of 2 running')
+  await expect(atlas.getByRole('button', { name: /Local secrets for atlas-main/ })).toHaveCount(0)
   await atlas.getByRole('button', { name: 'Actions for atlas-main' }).click()
   await expect(page.getByRole('menuitem', { name: 'Secrets', exact: true })).toBeDisabled()
 })
@@ -638,4 +640,44 @@ test('secret links open the project or exact worktree from either inventory', as
   await page.clock.fastForward(11000)
   await expect(links).toHaveCount(0)
   await expect(page.getByText('atlas-review', { exact: false }).first()).toBeVisible()
+})
+
+test('preview secret counts open only the exact worktree in place on desktop and mobile', async ({ page, context }) => {
+  await context.addCookies([{ name: 'fixture', value: 'signed', url: 'http://127.0.0.1:4178' }])
+  await page.route('**/api/overview*', async route => {
+    const data = await (await route.fetch()).json()
+    Object.assign(data.previews[1], { mode: 'review', branch: 'main', source_branch: 'main' })
+    await route.fulfill({ json: data })
+  })
+  const lists: string[] = []
+  const main = '/home/demo/Work/atlas'
+  await page.route('**/api/secrets', async route => {
+    const { operation, root, scope } = route.request().postDataJSON()
+    expect(['context', 'list']).toContain(operation)
+    if (operation === 'list') lists.push(root + ':' + scope)
+    await route.fulfill({ json: {
+      context: { project: 'p', root, worktree: root === main ? 'w' : 'review' },
+      counts: { p: 7, w: 0, review: 1 },
+      resources: [
+        { id: 'w', kind: 'worktree', state: 'active', path: main },
+        { id: 'review', kind: 'worktree', state: 'active', path: main + '-review' },
+      ], records: [],
+    } })
+  })
+  await page.goto('/#/previews')
+  const live = page.getByRole('button', { name: /Local secrets for atlas-main/ })
+  const review = page.getByRole('button', { name: /Local secrets for atlas-search/ })
+  await expect(live).toHaveText('0 secrets')
+  await expect(review).toHaveText('1 secret')
+  expect(lists).toEqual([])
+  await live.click()
+  const dialog = page.getByRole('dialog', { name: 'Preview secrets' })
+  await expect(dialog).toContainText('atlas-main')
+  await expect.poll(() => lists).toEqual([main + ':worktree'])
+  await page.keyboard.press('Escape')
+  await page.setViewportSize({ width: 360, height: 800 })
+  await review.click()
+  await expect(dialog).toContainText('atlas-search')
+  await expect(page).toHaveURL(/#\/previews$/)
+  await expect.poll(() => lists).toEqual([main + ':worktree', main + '-review:worktree'])
 })

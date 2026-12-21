@@ -43,7 +43,7 @@ import InventoryNotice from './components/InventoryNotice.vue'
 import DashboardDialogs from './components/DashboardDialogs.vue'
 const route = useRoute()
 const router = useRouter()
-const showingCounts = computed(() => webuiV2 && ['/projects', '/worktrees', '/secrets'].includes(route.path))
+const showingCounts = computed(() => webuiV2 && ['/projects', '/previews', '/worktrees', '/secrets'].includes(route.path))
 watchSecretCounts(showingCounts)
 const mobileOpen = ref(false)
 const compactKey = webuiV2 ? 'v2.compact' : 'compact'

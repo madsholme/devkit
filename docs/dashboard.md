@@ -33,6 +33,9 @@ layout and last global view.
 - **Previews** groups live and review previews by project and shows how many
   matching previews are running. Combine the project filter with mode, status,
   sharing or search. Expand a preview to inspect its services and history.
+  When signed in, the key under **Source** counts secrets saved in that
+  preview’s worktree. Select it to open **Preview secrets** without leaving
+  the list. The dialog also includes inherited secrets.
 - **Worktrees** groups checkouts by project and counts those with uncommitted
   changes. Filter by Git status or preview presence, or search for a branch,
   path, commit or preview. Unavailable Git status is shown separately.

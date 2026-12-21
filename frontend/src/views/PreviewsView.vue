@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import {
   ChevronRight,
   Container as ContainerIcon,
+  KeyRound,
   MoreHorizontal,
 } from 'lucide-vue-next'
 import { Badge } from '@madsholme/ui/badge'
@@ -24,7 +25,7 @@ import StatusBadge from '../components/StatusBadge.vue'
 import CopyButton from '../components/CopyButton.vue'
 import ActionButton from '../components/ActionButton.vue'
 import type { Preview } from '../types'
-import { projectInventories } from '../projects'
+import { localSecrets, secretCheckouts } from '../v2/secret-counts'
 import ProjectSecrets from '../components/ProjectSecrets.vue'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@madsholme/ui/dialog'
 const expanded = reactive(new Set<string>())
@@ -36,12 +37,9 @@ function toggleDetails(name: string) {
   expanded.has(name) ? expanded.delete(name) : expanded.add(name)
 }
 function secretsCheckout(preview: Preview) {
-  const owners = projectInventories.value.filter(inventory =>
-    inventory.checkouts.some(checkout => checkout.path === preview.worktree)
-  )
-  return owners.length === 1
-    ? owners[0]!.checkouts.find(checkout => checkout.path === preview.worktree)
-    : undefined
+  // The repository fallback used to group previews cannot identify a checkout.
+  const matches = secretCheckouts.value?.filter(tree => tree.path === preview.worktree)
+  if (matches?.length === 1 && matches[0]?.git && !gone.value.has(preview.name)) return matches[0]
 }
 const secretsPreview = ref<Preview>()
 const selectedSecretsCheckout = computed(() => secretsPreview.value && secretsCheckout(secretsPreview.value))
@@ -102,7 +100,7 @@ function timeLeft(expires: string) {
       <template #notice>
         <p v-if="!state.session.signed_in" class="note px-4 pb-2">{{ diagnosticHint }}</p>
       </template>
-      <template #default="{ rows }">
+      <template #default="{ rows, path }">
         <Table class="preview-table"
           ><TableHeader
             ><TableRow
@@ -176,7 +174,14 @@ function timeLeft(expires: string) {
                   </p>
                   <p v-if="preview.mode !== 'live' && preview.behind" class="note">
                     <Badge variant="warning">{{ preview.behind }} commits behind</Badge>
-                  </p></TableCell
+                  </p>
+                  <button v-if="webuiV2 && state.session.signed_in && path && secretsCheckout(preview)"
+                    type="button" class="secret-count" aria-haspopup="dialog"
+                    :aria-label="'Local secrets for ' + preview.name + ' · ' + localSecrets(path, preview.worktree)"
+                    title="Saved in this worktree, excluding inherited secrets"
+                    @click="secretsPreview = preview">
+                    <KeyRound :size="15" />{{ localSecrets(path, preview.worktree) }}
+                  </button></TableCell
                 ><TableCell class="preview-uptime" data-label="Uptime">{{ ago(preview.started) }}</TableCell
                 ><TableCell class="preview-actions"
                   ><div class="actions">
@@ -383,6 +388,17 @@ function timeLeft(expires: string) {
   text-align: left;
   cursor: pointer;
 }
+.secret-count {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 40px;
+  color: var(--ink);
+  font-weight: 600;
+  cursor: pointer;
+}
+.secret-count:hover { text-decoration: underline; }
+.secret-count:focus-visible,
 .preview-name:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 3px;

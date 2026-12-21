@@ -100,6 +100,7 @@ test('preview Secrets action refuses missing or ambiguous checkout associations'
     await page.goto('/#/previews')
     await page.getByRole('button', { name: 'Actions for atlas-main' }).click()
     await expect(page.getByRole('menuitem', { name: 'Secrets', exact: true })).toBeDisabled()
+    await expect(page.locator('.preview-row .secret-count')).toHaveCount(0)
     await page.keyboard.press('Escape')
     await page.unroute('**/api/projects')
   }
@@ -173,5 +174,12 @@ test('preview secrets overlay fits desktop/mobile and clears values and delayed 
     await page.keyboard.press('Escape')
   }
   expect(calls.every(q => ['context', 'list', 'get'].includes(String(q.operation)))).toBe(true)
-  expect(calls.every(q => q.root === '/home/demo/Work/atlas' && q.scope === 'worktree')).toBe(true)
+  const counts = calls.filter(q => !q.scope)
+  expect(counts).toHaveLength(2)
+  expect(counts).toEqual(expect.arrayContaining([
+    { operation: 'context', root: '/home/demo/Work/atlas' },
+    { operation: 'context', root: '/home/demo/Work/beacon' },
+  ]))
+  for (const q of calls.filter(q => q.scope))
+    expect(q).toMatchObject({ root: '/home/demo/Work/atlas', scope: 'worktree' })
 })

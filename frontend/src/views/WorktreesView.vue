@@ -8,7 +8,7 @@ import { state } from '../dashboard'
 import { home, safeURL, up } from '../format'
 import { projectLocation } from '../project-inventory'
 import { webuiV2 } from '../webui'
-import { inventorySecretCounts } from '../v2/secret-counts'
+import { localSecrets } from '../v2/secret-counts'
 import GroupedInventory from '../v2/GroupedInventory.vue'
 import GitSummary from '../components/GitSummary.vue'
 import ActionButton from '../components/ActionButton.vue'
@@ -17,10 +17,6 @@ const query = ref('')
 const trees = computed(() => state.overview?.repositories.flatMap(repo =>
   repo.worktrees.map(tree => ({ ...tree, repository: repo.path }))
 ))
-function localSecrets(project: string, checkout: string) {
-  const count = inventorySecretCounts.value.get(project)?.worktrees.get(checkout)
-  return count === 1 ? '1 secret' : (count ?? '—') + ' secrets'
-}
 const preview = (name: string) => state.overview?.previews.find(p => p.name === name)
 </script>
 
