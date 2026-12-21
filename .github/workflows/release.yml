@@ -30,6 +30,7 @@ jobs:
           test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
           go vet ./...
           go test ./...
+          python3 tests/bootstrap_acceptance.py
 
       - name: Install backup encryption tools
         run: sudo apt-get update && sudo apt-get install -y age

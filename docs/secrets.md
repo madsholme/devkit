@@ -41,7 +41,17 @@ After a restart, run `devkit vault unseal` for each required share. The backend 
 
 Use the Tailscale IP for remote tailnet DNS. For direct LAN clients, add the host's stable LAN address to `proxy.listen` and configure local split DNS for the vault hostname to that LAN address. Clients on your LAN do not need Tailscale. `devkit doctor` accepts local DNS answers only when every answer matches a configured private vault listener, including a LAN split-DNS listener. It also probes the configured private listeners and exact certificate; only a client on each network can confirm its DNS/firewall path.
 
-DNS credentials are fetched into a private memory-backed runtime directory, then mounted read-only for Traefik. Cloudflared uses a runtime token file too. Certificate/ACME state remains in Traefik's existing protected local volume. A running proxy can continue serving existing certificates while the vault is sealed; fresh credential delivery and issuance/renewal require an unsealed vault. After reboot, unseal and run `devkit proxy up` to repopulate runtime files. There is no persisted plaintext token cache.
+Bootstrap prepares the [private runtime directory](setup.md#private-runtime-directory)
+at `$XDG_RUNTIME_DIR/devkit-secrets` before Docker starts. Devkit delivers DNS
+credentials there on tmpfs and mounts the directory read-only for Traefik.
+Cloudflared uses a runtime token file too. If the directory belongs to root on
+an older host, rerun the updated `./bootstrap.sh` as the devkit user.
+
+Certificate/ACME state remains in Traefik's existing protected local volume.
+A running proxy can continue serving existing certificates while the vault is sealed.
+Fresh credential delivery and issuance or renewal require an unsealed vault.
+After reboot, unseal and run `devkit proxy up` to repopulate runtime files.
+There is no persisted plaintext token cache.
 
 ## Save and use a password
 

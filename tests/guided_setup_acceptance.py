@@ -40,8 +40,8 @@ def request(address, path, data=None, token=None):
         raw = response.read()
         return json.loads(raw) if raw else {}
 
-def session(binary, root, project, recovery, shares=1, threshold=1, interrupt=False):
-    env = dict(os.environ, DEVKIT_GUIDED_SETUP_ROOT=str(root), DEVKIT_GUIDED_SETUP_PROJECT=project, TMPDIR=str(root/'tmp'))
+def session(binary, root, runtime, project, recovery, shares=1, threshold=1, interrupt=False):
+    env = dict(os.environ, DEVKIT_GUIDED_SETUP_ROOT=str(root), XDG_RUNTIME_DIR=runtime, DEVKIT_GUIDED_SETUP_PROJECT=project, TMPDIR=str(root/'tmp'))
     pid, fd = pty.fork()
     if pid == 0:
         os.execve(str(binary), [str(binary), '-test.run=^TestGuidedSetupLocalHostProcess$', '-test.v', '-test.timeout=120s'], env)
@@ -151,7 +151,8 @@ with tempfile.TemporaryDirectory(prefix='devkit-guided-build-') as build:
     binary = Path(build)/'setup-test'
     subprocess.run(['go', 'test', '-c', '-o', str(binary), './cmd/devkit'], cwd=repo, check=True)
     for case in ['fresh', 'interrupted']:
-        with tempfile.TemporaryDirectory(prefix='devkit-guided-'+case+'-') as directory:
+        with tempfile.TemporaryDirectory(prefix='devkit-guided-'+case+'-') as directory, \
+             tempfile.TemporaryDirectory(prefix='devkit-guided-runtime-', dir='/dev/shm') as runtime:
             root = Path(directory)
             for sub in ['config', 'tmp']:
                 (root/sub).mkdir(mode=0o700)
@@ -166,23 +167,26 @@ with tempfile.TemporaryDirectory(prefix='devkit-guided-build-') as build:
             recovery = {}
             try:
                 if case == 'interrupted':
-                    first = session(binary, root, project, recovery, shares=3, threshold=2, interrupt=True)
+                    first = session(binary, root, runtime, project, recovery, shares=3, threshold=2, interrupt=True)
                     assert first['interrupted'] and request(address, 'sys/seal-status')['initialized']
-                    resumed = session(binary, root, project, recovery)
+                    resumed = session(binary, root, runtime, project, recovery)
                     assert resumed['unseal_shares'] == 2
                     print('PASS: interruption after init resumes without reinitialization; two shares unseal real OpenBao')
                 else:
-                    result = session(binary, root, project, recovery)
+                    result = session(binary, root, runtime, project, recovery)
                     assert result['unseal_shares'] == 1
                     print('PASS: fresh guided setup completes in one terminal session')
+                secrets = Path(runtime)/'devkit-secrets'
+                assert secrets.is_dir() and secrets.stat().st_mode & 0o777 == 0o700
+                assert secrets.stat().st_uid == os.getuid()
                 backend = inspect_case(root, address, recovery)
-                repeated = session(binary, root, project, recovery)
+                repeated = session(binary, root, runtime, project, recovery)
                 assert repeated['secret_inputs'] == 0, 'Ready rerun requested credentials again'
                 assert inspect_case(root, address, recovery) == backend
                 print('PASS: ready rerun preserves backend identity, admin login, DNS secret and installed skills')
                 if case == 'interrupted':
                     subprocess.run(['docker', 'compose', '-p', project, '-f', str(compose), 'restart'], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                    result = session(binary, root, project, recovery)
+                    result = session(binary, root, runtime, project, recovery)
                     assert result['unseal_shares'] == 2 and result['secret_inputs'] == 2
                     assert inspect_case(root, address, recovery) == backend
                     print('PASS: sealed restart resumes with unseal only; provisioning is not repeated')

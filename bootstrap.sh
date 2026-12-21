@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install what devkit needs from the system on a fresh Ubuntu, Debian or Fedora host
 # (Ubuntu and Debian derivatives such as Mint or Pop!_OS too): Git, Docker Engine with
-# Compose v2, Tailscale, the docker group, the firewall for the tailnet and lingering.
+# Compose v2, Tailscale, the docker group, the firewall for the tailnet, lingering and private runtime storage.
 # Run it as the user who will run devkit (not root); it uses sudo where needed.
 # Safe to run again: each step is skipped when it is already done.
 set -eu
@@ -159,6 +159,79 @@ else
 	sudo loginctl enable-linger "$user"
 	echo "on: $user's services now run without a login"
 fi
+
+say "Private runtime directory for DNS and tunnel credentials"
+# Docker restores the proxy's bind mount at boot. Prepare the directory as
+# the operator first, or Docker can create it as root with mode 0755.
+uid=$(id -u)
+group=$(id -gn "$user")
+case "$user$group" in
+*[!a-zA-Z0-9_.-]*) die "cannot safely represent this user or primary group in a systemd unit" ;;
+esac
+runtime=/run/user/$uid
+secrets=$runtime/devkit-secrets
+unit=devkit-runtime-secrets.service
+target=/etc/systemd/system/$unit
+definition=$(cat <<EOF
+[Unit]
+Description=Prepare the private Devkit secrets directory before Docker restores Traefik
+Requires=user-runtime-dir@$uid.service
+After=user-runtime-dir@$uid.service
+Before=docker.service user@$uid.service
+
+[Service]
+Type=oneshot
+User=$user
+Group=$group
+UMask=0077
+NoNewPrivileges=yes
+ExecStartPre=/usr/bin/findmnt --noheadings --mountpoint $runtime --types tmpfs
+ExecStartPre=/usr/bin/test ! -L $secrets
+ExecStart=/usr/bin/install -d -m 0700 $secrets
+
+[Install]
+WantedBy=docker.service user@$uid.service
+EOF
+)
+# Never overwrite an administrator's unit or repurpose another user's unit.
+if [ -L "$target" ] || [ -e "$target" ]; then
+	[ ! -L "$target" ] && [ -f "$target" ] && printf '%s\n' "$definition" | cmp -s - "$target" ||
+		die "existing $target differs or is unsafe; inspect it before rerunning bootstrap"
+else
+	staged=$(sudo mktemp /etc/systemd/system/.devkit-runtime-XXXXXXXX)
+	trap 'sudo rm -f -- "$staged"' EXIT
+	printf '%s\n' "$definition" | sudo tee "$staged" >/dev/null
+	sudo chmod 0644 "$staged"
+	sudo ln -T "$staged" "$target"
+	sudo rm -f -- "$staged"
+	trap - EXIT
+fi
+
+# On upgraded hosts keep Traefik's mounted inode. Pin the empty, root-owned
+# Docker directory before changing it, never following links or touching files.
+if [ -L "$secrets" ]; then
+	die "refusing a symlink at $secrets"
+elif [ -e "$secrets" ] && [ "$(stat -c %u "$secrets")" = 0 ]; then
+	findmnt -n -M "$runtime" -t tmpfs >/dev/null || die "$runtime must be a tmpfs mount"
+	[ -x /usr/bin/python3 ] || die "install Python 3 to repair the root-owned directory at $secrets"
+	sudo /usr/bin/python3 -I -S - "$uid" "$(id -g "$user")" <<'PYTHON'
+import os, stat, sys
+uid, gid = map(int, sys.argv[1:])
+flags = os.O_DIRECTORY | os.O_NOFOLLOW
+parent = os.open("/run/user/" + str(uid), flags)
+root = os.fstat(parent)
+if root.st_uid != uid or stat.S_IMODE(root.st_mode) != 0o700:
+    sys.exit("bootstrap: unsafe user runtime directory")
+fd = os.open("devkit-secrets", flags, dir_fd=parent)
+info = os.fstat(fd)
+if (info.st_dev != root.st_dev or info.st_uid != 0 or info.st_gid != 0
+        or stat.S_IMODE(info.st_mode) != 0o755 or os.listdir(fd)):
+    sys.exit("bootstrap: expected an empty root-owned 0755 devkit-secrets directory; inspect it manually")
+os.fchmod(fd, 0o700)
+os.fchown(fd, uid, gid)
+PYTHON
+fi
+sudo systemctl enable --now "$unit" || die "could not prepare $secrets; inspect systemctl status $unit"
 
 say "Done"
 if [ -n "$relogin" ]; then

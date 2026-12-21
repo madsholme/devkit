@@ -545,3 +545,89 @@ func TestListenAddressesMustBeThisHostsAndEveryInterfaceIsCalledOut(t *testing.T
 		t.Errorf("every interface on a public host: %q", note)
 	}
 }
+
+func TestSetupPreparesPrivateShareRuntime(t *testing.T) {
+	hostWith(t, "{}")
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	swap(t, &runtimeMemoryBacked, func(string) bool { return true })
+	swap(t, &runCommand, func(args []string, _ runOpts) (string, error) {
+		if !slices.Equal(args, []string{"systemctl", "is-enabled", "devkit-runtime-secrets.service"}) {
+			t.Fatalf("unexpected setup command %q", args)
+		}
+		return "enabled", nil
+	})
+	dir := secretRuntimeDir()
+	for i := range 2 {
+		if err := setupSecretsProvider(&prompter{yes: true}, "local", map[string]any{"share": map[string]any{"domain": "share.test"}}); err != nil {
+			t.Fatal(err)
+		}
+		st, err := os.Lstat(dir)
+		if err != nil || !st.IsDir() || st.Mode().Perm() != 0700 {
+			t.Fatalf("runtime %v: %v", st, err)
+		}
+		if i == 0 {
+			if err := os.WriteFile(filepath.Join(dir, "keep"), []byte("existing"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "keep")); err != nil || string(data) != "existing" {
+		t.Fatal("runtime contents changed")
+	}
+}
+
+func TestSetupRuntimeWarningOnlyWhenNeeded(t *testing.T) {
+	hostWith(t, "{}")
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	var out bytes.Buffer
+	swap[io.Writer](t, &stdout, &out)
+	swap(t, &runCommand, func(args []string, _ runOpts) (string, error) {
+		if !slices.Equal(args, []string{"systemctl", "is-enabled", "devkit-runtime-secrets.service"}) {
+			t.Fatalf("unexpected setup command %q", args)
+		}
+		return "disabled", fail("disabled")
+	})
+	if err := setupSecretsProvider(&prompter{yes: true}, "local", map[string]any{}); err != nil || out.Len() != 0 {
+		t.Fatalf("local setup without shares: %v %q", err, out.String())
+	}
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	swap(t, &runtimeMemoryBacked, func(string) bool { return true })
+	if err := setupSecretsProvider(&prompter{yes: true}, "local", map[string]any{"share": map[string]any{"domain": "share.test"}}); err != nil || !strings.Contains(out.String(), "bootstrap.sh") {
+		t.Fatalf("missing boot unit: %v %q", err, out.String())
+	}
+}
+
+func TestSetupRejectsUnsafeSecretRuntimeBeforeProvisioning(t *testing.T) {
+	for _, kind := range []string{"symlink", "permissive", "persistent", "nested disk mount", "relative"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := hostWith(t, "{}")
+			t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+			swap(t, &runtimeMemoryBacked, func(path string) bool {
+				return kind != "persistent" && !(kind == "nested disk mount" && path == secretRuntimeDir())
+			})
+			switch kind {
+			case "relative":
+				t.Setenv("XDG_RUNTIME_DIR", "relative")
+			case "symlink":
+				if err := os.Symlink(t.TempDir(), secretRuntimeDir()); err != nil {
+					t.Fatal(err)
+				}
+			case "permissive":
+				if err := os.Mkdir(secretRuntimeDir(), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(secretRuntimeDir(), 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			swap(t, &runCommand, func([]string, runOpts) (string, error) { return "", fail("unexpected provisioning") })
+			err := setupSecretsProvider(&prompter{yes: true}, "openbao", map[string]any{})
+			if err == nil || !strings.Contains(err.Error(), "bootstrap.sh") {
+				t.Errorf("runtime failure: %v", err)
+			}
+			if data, err := os.ReadFile(filepath.Join(dir, "config.json")); err != nil || string(data) != "{}" {
+				t.Error("setup changed config before runtime verification")
+			}
+		})
+	}
+}

@@ -25,7 +25,11 @@ func TestGuidedSetupLocalHostProcess(t *testing.T) {
 	if !filepath.IsAbs(root) || !strings.HasPrefix(filepath.Base(root), "devkit-guided-") || !strings.HasPrefix(project, "devkit-guided-") {
 		t.Fatal("unsafe test identity")
 	}
-	for key, value := range map[string]string{"DEVKIT_CONFIG_DIR": filepath.Join(root, "config"), "DEVKIT_STATE_DIR": filepath.Join(root, "state"), "HOME": filepath.Join(root, "home"), "XDG_CONFIG_HOME": filepath.Join(root, "home", ".config"), "XDG_RUNTIME_DIR": filepath.Join(root, "runtime"), "DEV_DOMAIN": ""} {
+	runtimeDir := os.Getenv("XDG_RUNTIME_DIR")
+	if filepath.Dir(runtimeDir) != "/dev/shm" || !strings.HasPrefix(filepath.Base(runtimeDir), "devkit-guided-runtime-") {
+		t.Fatal("expected a disposable runtime directory")
+	}
+	for key, value := range map[string]string{"DEVKIT_CONFIG_DIR": filepath.Join(root, "config"), "DEVKIT_STATE_DIR": filepath.Join(root, "state"), "HOME": filepath.Join(root, "home"), "XDG_CONFIG_HOME": filepath.Join(root, "home", ".config"), "DEV_DOMAIN": ""} {
 		t.Setenv(key, value)
 	}
 	for _, dir := range []string{configDir(), stateDir(), os.Getenv("HOME"), os.Getenv("XDG_RUNTIME_DIR")} {
@@ -75,6 +79,8 @@ func TestGuidedSetupLocalHostProcess(t *testing.T) {
 			return actualRun(args, opts)
 		case len(args) == 6 && args[0] == "docker" && args[1] == "compose" && args[2] == "-f" && args[3] == filepath.Join(vaultDir(), "openbao", "compose.json") && strings.Join(args[4:], " ") == "up -d":
 			return actualRun(append([]string{"docker", "compose", "-p", project}, args[2:]...), opts)
+		case command == "systemctl is-enabled devkit-runtime-secrets.service":
+			return "enabled", nil
 		case strings.HasPrefix(command, "systemctl --user "):
 			switch strings.Join(args[2:], " ") {
 			case "show-environment", "daemon-reload", "enable devkit-web", "restart devkit-web":

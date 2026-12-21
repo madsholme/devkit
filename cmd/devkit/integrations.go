@@ -22,19 +22,34 @@ var runtimeMemoryBacked = func(path string) bool {
 }
 
 func secretRuntimeDir() string { return filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "devkit-secrets") }
-func writeRuntimeSecret(name, value string) (string, error) {
+
+func prepareSecretRuntime() error {
 	root := os.Getenv("XDG_RUNTIME_DIR")
-	if !filepath.IsAbs(root) || !vaultSegment.MatchString(name) || name == "." || name == ".." {
-		return "", fail("A private XDG_RUNTIME_DIR and safe secret name are required")
+	if !filepath.IsAbs(root) {
+		return fail("A private XDG_RUNTIME_DIR is required")
 	}
 	if !runtimeMemoryBacked(root) {
-		return "", fail("Secret runtime files require memory-backed XDG_RUNTIME_DIR; no persistent fallback")
+		return fail("Secret runtime files require memory-backed XDG_RUNTIME_DIR; no persistent fallback")
 	}
 	dir := secretRuntimeDir()
-	if e := privateDir(dir); e != nil {
+	if err := privateDir(dir); err != nil {
+		return err
+	}
+	// A nested mount can have a different filesystem from XDG_RUNTIME_DIR.
+	if !runtimeMemoryBacked(dir) {
+		return fail("The devkit-secrets directory must be on tmpfs")
+	}
+	return nil
+}
+
+func writeRuntimeSecret(name, value string) (string, error) {
+	if !vaultSegment.MatchString(name) || name == "." || name == ".." {
+		return "", fail("A safe secret name is required")
+	}
+	if e := prepareSecretRuntime(); e != nil {
 		return "", e
 	}
-	path := filepath.Join(dir, name)
+	path := filepath.Join(secretRuntimeDir(), name)
 	if e := writePrivate(path, []byte(value)); e != nil {
 		return "", e
 	}
@@ -214,6 +229,14 @@ func setupSecretsProvider(p *prompter, requested string, raw map[string]any) err
 	}
 	if choice != "openbao" && choice != "local" {
 		return fail("Secrets provider must be openbao or local")
+	}
+	if choice == "openbao" || raw["share"] != nil {
+		if err := prepareSecretRuntime(); err != nil {
+			return fail("Cannot prepare the private devkit-secrets directory. Check XDG_RUNTIME_DIR and run ./bootstrap.sh as the devkit user. %v", err)
+		}
+		if enabled, err := probe("systemctl", "is-enabled", "devkit-runtime-secrets.service"); err != nil || enabled != "enabled" {
+			fmt.Fprintln(stdout, "Run ./bootstrap.sh as the devkit user to prepare devkit-secrets before Docker starts at boot.")
+		}
 	}
 	cfg.Provider = choice
 	raw["secrets"] = cfg

@@ -44,8 +44,11 @@ against a user's project merely to validate the UI.
 
 Installer behavior is
 checked without sudo, package installation, or host changes by
-`python3 tests/bootstrap_acceptance.py` (mocked Ubuntu/Fedora commands, architecture
-profiles, existing daemon preservation, repeated group setup and failures).
+`python3 tests/bootstrap_acceptance.py` (mocked Ubuntu, Debian and Fedora commands,
+architecture profiles, existing daemon preservation, repeated group setup and failures).
+It checks systemd ordering, runs the generated directory commands in a disposable
+tree, simulates a fresh boot and tests safe repair of an empty Docker directory
+with mocked ownership. When available, `systemd-analyze verify` validates the unit.
 
 Build the binary, then run `DEVKIT_VM_RUNTIME_TEST=1 python3 tests/vm_runtime_acceptance.py`
 for the optional x86_64 QEMU smoke check. It needs `qemu-system-x86_64` with SPICE and
@@ -294,7 +297,8 @@ permanent-error rejection.
 
 The guided-setup runner builds a temporary Go test binary and invokes the production
 `setup` coordinator through a real controlling PTY, with real OpenBao in two uniquely
-named local Docker Compose projects and disposable homes/config/state. It covers an
+named local Docker Compose projects and disposable homes/config/state. It uses
+writable tmpfs under `/dev/shm` to verify runtime ownership and mode. It covers an
 uninterrupted fresh run, interruption immediately after initialization, a 3-share/
 2-share-threshold resume, ready reruns, and sealed restart/unseal without reprovisioning.
 It checks native admin login, root revocation, DNS credential persistence, hidden input,

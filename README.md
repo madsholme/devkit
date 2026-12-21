@@ -89,14 +89,15 @@ Docker labels know the previews.
 
 You need a Linux host with systemd (Ubuntu, Debian or Fedora for the bootstrap script; 2 GB of
 memory or more), a Tailscale account, and a domain whose DNS has an API for the wildcard
-certificate (Cloudflare gets the guided path). Signed in to the host as the user who will run
-devkit, not root:
+certificate (Cloudflare gets the guided path). Copy a release bundle from this fork or
+[build one with `./bundle.sh`](docs/setup.md). Sign in as the user who will run devkit
+and follow the Tailscale link if prompted.
 
 ```sh
 # arm64 hosts: devkit-linux-arm64.tar.gz
-curl -fsSL https://github.com/steenfeldt/devkit/releases/latest/download/devkit-linux-amd64.tar.gz | tar -xz
+tar -xzf devkit-linux-amd64.tar.gz
 cd devkit
-./bootstrap.sh                      # Docker, Tailscale and lingering, with sudo; open the Tailscale link it prints
+./bootstrap.sh                      # Docker, Tailscale, lingering and private runtime storage, with sudo
 # log out and back in, so Docker works without sudo
 install -D devkit ~/.local/bin/devkit
 devkit setup                        # guided OpenBao initialization, credentials, certificate, dashboard and T3 Code
@@ -108,6 +109,9 @@ password with `devkit web password` for actions, container details and logs. For
 `devkit project create my-app` (or use **Projects → Create Project**) and run `devkit live`
 in the new folder; see
 [Project recipe](docs/projects.md) for your own apps and [Host setup](docs/setup.md) for details.
+
+On an older host, rerun `./bootstrap.sh` from the updated bundle to prepare the
+[private credentials directory](docs/setup.md#private-runtime-directory) before Docker starts at boot.
 
 To create a private GitHub repository with the project, first follow
 [GitHub token setup](docs/secrets.md#github-token-for-project-creation): create a

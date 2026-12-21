@@ -14,7 +14,8 @@ devkit checks for them. On Fedora, SELinux may stay enforcing: Docker's own pack
 containers without SELinux labels, so live previews can read the mounted worktree.
 
 Building devkit needs Go (the version is pinned in `mise.toml`; `mise install` gets it).
-Python 3 is only used by the Docker acceptance checks. You need a domain whose DNS provider
+Python 3 is used by acceptance checks and for the [legacy ownership repair](#private-runtime-directory).
+You need a domain whose DNS provider
 Traefik supports (Cloudflare gets the guided path) for the wildcard certificate.
 
 devkit is a single Go binary with the dashboard and the Traefik configuration built in.
@@ -83,6 +84,36 @@ check fails.
 Rebuild after pulling changes; replacing the binary is safe while `devkit web` runs, which
 then needs `systemctl --user restart devkit-web`. If you move the binary, run setup again so
 the service follows it.
+
+## Private runtime directory
+
+`./bootstrap.sh` installs and enables the system unit `devkit-runtime-secrets.service`.
+It runs immediately and at boot, after systemd mounts `/run/user/<uid>` on tmpfs
+and before Docker and the user's service manager start. It runs as the devkit
+user with their primary group and creates `devkit-secrets` with mode `0700`.
+This prevents Docker from creating Traefik's bind source as root when it restores
+containers. The unit stores no credentials. After a reboot, [unseal OpenBao](secrets.md)
+and run `devkit proxy up` to restore DNS credentials.
+
+For an existing host, rerun the updated `./bootstrap.sh` as the original devkit user.
+No reboot is needed. It reuses a matching unit and stops if the unit differs or
+is a symlink. If Docker already created an empty `root:root` directory with mode
+`0755`, bootstrap uses `/usr/bin/python3` to repair that directory in place,
+preserving Traefik's mount. A symlink, unexpected root-owned permissions or a
+nonempty root-owned directory requires manual inspection. Avoid recursive ownership
+changes or deleting a mounted directory.
+
+`devkit setup` checks the private directory before configuring OpenBao or a host
+with public shares. It reports unsafe storage and warns if the boot unit is missing
+or disabled. Only bootstrap uses sudo. To check a host, run the following as the
+devkit user and look for `enabled`, `Result=success` and your user and group with
+mode `700`. The oneshot unit normally goes inactive after it finishes.
+
+```sh
+systemctl is-enabled devkit-runtime-secrets.service
+systemctl show devkit-runtime-secrets.service -p Result -p Before
+stat -c '%U:%G %a' "$XDG_RUNTIME_DIR/devkit-secrets"
+```
 
 ## Optional QEMU/KVM prerequisites
 
