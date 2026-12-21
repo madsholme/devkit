@@ -162,6 +162,59 @@ func TestT3FilesUseKnownFieldsAndIcons(t *testing.T) {
 	}
 }
 
+func TestT3RebuildConfirmation(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(kit, "project-template", "t3.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config struct {
+		Scripts []struct{ Name, Command string }
+	}
+	if err := json.Unmarshal(data, &config); err != nil {
+		t.Fatal(err)
+	}
+	var action string
+	for _, script := range config.Scripts {
+		if script.Name == "Rebuild preview" {
+			action = script.Command
+		}
+	}
+	if action == "" {
+		t.Fatal("missing rebuild action")
+	}
+
+	bin := t.TempDir()
+	stub := `#!/bin/sh
+echo "$*"
+if [ "$#" = 1 ]; then exit "$PREFLIGHT"; fi
+exit "$APPLY"
+`
+	if err := os.WriteFile(filepath.Join(bin, "devkit"), []byte(stub), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, input, preflight, apply, calls string
+		success                              bool
+	}{
+		{"failed preflight", "yes\n", "1", "0", "rebuild\n", false},
+		{"decline", "no\n", "0", "0", "rebuild\n", true},
+		{"default", "\n", "0", "0", "rebuild\n", true},
+		{"confirm", "yes\n", "0", "0", "rebuild\nrebuild --yes\n", true},
+		{"failed apply", "yes\n", "0", "1", "rebuild\nrebuild --yes\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command("sh", "-c", action)
+			cmd.Dir = bin
+			cmd.Env = []string{"PATH=" + bin + ":/bin:/usr/bin", "PREFLIGHT=" + tc.preflight, "APPLY=" + tc.apply}
+			cmd.Stdin = strings.NewReader(tc.input)
+			output, err := cmd.Output()
+			if (err == nil) != tc.success || string(output) != tc.calls {
+				t.Fatalf("calls %q, err %v", output, err)
+			}
+		})
+	}
+}
+
 func composeEnv() []string {
 	return withEnv(os.Environ(), map[string]string{"DEVKIT_PREVIEW": "demo-review-123",
 		"DEVKIT_HOST": "demo-review-123.dev.example.com", "DEVKIT_URL": "https://demo-review-123.dev.example.com",
