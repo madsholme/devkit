@@ -209,7 +209,8 @@ server, `pnpm --dir frontend dev` proxies `/api` to `127.0.0.1:3780`. The produc
 server retains its same-origin checks; use the embedded build to verify real sign-in
 and mutations, or configure a separate authorized test host.
 
-Commit generated `web/dist/` with frontend source. The frontend CI job rebuilds and
+Rebuild and commit `web/dist/` when changing frontend source or `project-template/AGENTS.md`.
+The create-project form embeds that file at build time. The frontend CI job rebuilds and
 rejects stale assets, while Go asset tests check that HTML references (including theme
 boot) are actually served with the correct content type and caching. Release bundles
 continue to build directly with Go, using these checked-in assets. Do not hand-edit

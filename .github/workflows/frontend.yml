@@ -1,9 +1,9 @@
 name: Dashboard
 on:
   push:
-    paths: ['frontend/**', 'web/**', '.github/workflows/frontend.yml']
+    paths: ['frontend/**', 'web/**', 'project-template/AGENTS.md', '.github/workflows/frontend.yml']
   pull_request:
-    paths: ['frontend/**', 'web/**', '.github/workflows/frontend.yml']
+    paths: ['frontend/**', 'web/**', 'project-template/AGENTS.md', '.github/workflows/frontend.yml']
 permissions:
   contents: read
 jobs:
