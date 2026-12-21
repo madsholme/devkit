@@ -569,7 +569,8 @@ Allocation is serialized across CLI processes and repositories, checks listening
 host sockets and Docker bindings, and reserves stopped previews' ports. Private
 port lease files live in `~/.local/state/devkit/media-ports/` (under
 `DEVKIT_STATE_DIR` or `XDG_STATE_HOME` when configured). Saved Compose retains the
-chosen address/ports across stop/start. Destroy releases the lease; failed or
+chosen address/ports across stop/start and [worktree moves](previews.md#moving-a-live-worktree).
+Destroy releases the lease. Failed or
 interrupted creation without saved Compose is reclaimed on the next allocation.
 An unrelated host process can still claim a port before Docker binds it; Docker
 then fails startup rather than changing or sharing the mapping. A changed
@@ -613,8 +614,11 @@ startup on its successful completion and make it safe to rerun.
 
 ## T3 actions
 
-`project-template/t3.json` declares T3 Code scripts for the devkit commands: live
-preview, review of HEAD, logs and stop. T3 reads `t3.json` from the repository root
+`project-template/t3.json` includes live preview, rebuild, review of HEAD, logs
+and stop. **Rebuild preview** runs `devkit rebuild` in the thread's checkout.
+After a successful preflight, type `yes` to run `devkit rebuild --yes` with
+fresh checks, or press Enter to cancel. Existing projects can copy the new
+script into their own `t3.json`. T3 reads `t3.json` from the repository root
 and offers its scripts for import in the project's scripts menu; import them once
 per project. They run in a T3 terminal in the thread's worktree, so each thread
 drives its own preview. Add project-specific ones there too, e.g. tests through

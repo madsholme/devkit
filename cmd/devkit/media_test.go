@@ -22,7 +22,7 @@ func mediaConfig() projectConfig {
 func fakeMediaHost(t *testing.T) {
 	t.Setenv("DEVKIT_STATE_DIR", t.TempDir())
 	swap(t, &mediaHostIP, func() (string, error) { return "100.64.0.10", nil })
-	swap(t, &mediaPublishedPorts, func(string) (map[int]bool, error) { return map[int]bool{}, nil })
+	swap(t, &mediaContainers, withContainers())
 	swap(t, &mediaPortAvailable, func(string, int) bool { return true })
 }
 
@@ -140,7 +140,7 @@ func TestMediaPortDockerBindingsIncludeUnmanagedAndStopped(t *testing.T) {
 		t.Fatalf("unexpected command %v", args)
 		return "", nil
 	})
-	used, err := mediaPublishedPorts("100.64.0.10")
+	used, err := mediaPublishedPorts("100.64.0.10", "")
 	if err != nil || !used[20000] || !used[20001] || used[20002] {
 		t.Fatalf("ports %v, error %v", used, err)
 	}

@@ -22,13 +22,16 @@ project" as the app changes; additional project instructions can follow below.
   or Compose files, inspect `devkit rebuild PREVIEW --json`. Apply an authorized
   supported update with `--yes`; it preserves storage and URL. Unsupported storage
   changes require explicit migration work. Never destroy data to refresh code.
-- Read logs with `devkit logs` (the last 200 lines). Never use `devkit logs -f`: it
-  does not return.
+- Read the last 200 lines with `devkit logs`, including for a stopped container.
+  Narrow the output with `devkit logs -s SERVICE --tail 50 --since 10m`. Add
+  `--preview ID` for an exact live or review preview in this repository. Redact
+  secrets from raw logs. Never use `devkit logs -f` because it keeps streaming.
 - To hand work over for review: commit, then run `devkit review HEAD`. It builds from
   the committed files only, so uncommitted changes are not in it. Report the URL it
   prints and the full commit SHA.
-- `devkit ls` lists previews and their URLs; `devkit history -n 10` shows what devkit
-  did recently, including failures.
+- Use `devkit ls --json` for preview IDs and URLs, `devkit shares --json` for
+  local share records and `devkit history -n 10 --json` for recent outcomes.
+  Inspect `complete` and failed `checks` before relying on `data`.
 
 Ask first, and only do when asked:
 

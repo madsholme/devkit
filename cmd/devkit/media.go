@@ -94,22 +94,32 @@ var mediaPortAvailable = func(ip string, port int) bool {
 
 // Include unmanaged/stopped Docker containers: Docker can publish with iptables
 // without a listening host socket, and stopped previews must retain their ports.
-var mediaPublishedPorts = func(ip string) (map[int]bool, error) {
+var mediaContainers = func() ([]container, error) {
 	ids, err := capture("docker", "ps", "-aq")
 	if err != nil {
 		return nil, err
 	}
-	containers, err := inspect(strings.Fields(ids)...)
+	return inspect(strings.Fields(ids)...)
+}
+
+func mediaPublishedPorts(ip, compose string) (map[int]bool, error) {
+	containers, err := mediaContainers()
 	if err != nil {
 		return nil, err
 	}
 	used := map[int]bool{}
 	for _, c := range containers {
+		l := c.Config.Labels
+		name := l["devkit.preview"]
+		own := l[managedLabel] == "true" && previewID.MatchString(name) && l["com.docker.compose.project"] == name &&
+			l["devkit.repository"] != "" && filepath.Join(runDir(l["devkit.repository"], name), "compose.json") == compose
 		for _, bindings := range c.HostConfig.PortBindings {
 			for _, b := range bindings {
 				if b.HostIP == ip || b.HostIP == "" || b.HostIP == "0.0.0.0" || b.HostIP == "::" {
 					if port, err := strconv.Atoi(b.HostPort); err == nil {
-						used[port] = true
+						if !own || b.HostIP != ip {
+							used[port] = true
+						}
 					}
 				}
 			}
@@ -222,43 +232,104 @@ func savePreviewCompose(root string, cfg projectConfig, mode string, env []strin
 	if err := validateMediaPorts(cfg.MediaPorts); err != nil {
 		return nil, err
 	}
-	ip, err := mediaHostIP()
-	if err != nil {
-		return nil, err
-	}
 	unlock, err := lockMediaPorts()
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
+	lease, err := previewMediaLease(path, cfg.MediaPorts, true)
+	if err != nil {
+		return nil, err
+	}
+	resolved, err := render(root, cfg, mode, lease.environment(env, cfg.MediaPorts), metadata)
+	if err != nil {
+		return nil, err
+	}
+	return resolved, publishPreviewCompose(path, resolved, metadata, lease)
+}
+
+func (l *mediaLease) environment(env []string, ports []mediaPort) []string {
+	variables := map[string]string{"DEVKIT_MEDIA_IP": l.IP}
+	for _, p := range ports {
+		variables[p.envKey()] = strconv.Itoa(l.Ports[p.Name])
+	}
+	return withEnv(env, variables)
+}
+
+// Caller holds the media lock. Only the exact saved preview can retain its
+// bindings, even when Docker still publishes them from the old checkout.
+func previewMediaLease(path string, ports []mediaPort, allowNew bool) (*mediaLease, error) {
+	ip, err := mediaHostIP()
+	if err != nil {
+		return nil, err
+	}
 	leases, err := loadMediaLeases()
 	if err != nil {
 		return nil, err
 	}
-	used, err := mediaPublishedPorts(ip)
+	compose := resolve(path)
+	used, err := mediaPublishedPorts(ip, compose)
 	if err != nil {
 		return nil, err
 	}
-	for _, lease := range leases {
-		// Reserve across IP changes as well, keeping allocations simple and stable.
-		for _, port := range lease.Ports {
-			used[port] = true
+	reserved := map[int]bool{}
+	for _, other := range leases {
+		for _, port := range other.Ports {
+			if reserved[port] || (other.Compose == compose && used[port]) {
+				return nil, fail("Conflicting media port reservations. Inspect the saved leases.")
+			}
+			reserved[port], used[port] = true, true
 		}
 	}
-	allocated, err := allocateMediaPorts(ip, cfg.MediaPorts, used)
+	var prior mediaLease
+	var saved map[string]any
+	if isFile(path) {
+		saved, err = readCompose(path)
+		if err != nil {
+			return nil, err
+		}
+		data, err := readPrivate(mediaLeasePath(path), 1<<20)
+		if errors.Is(err, fs.ErrNotExist) {
+			for _, service := range object(saved, "services") {
+				if truthy(asObject(service)["ports"]) {
+					return nil, fail("Missing media lease for saved preview.")
+				}
+			}
+		} else if err != nil || json.Unmarshal(data, &prior) != nil || prior.Compose != compose || prior.IP != ip {
+			return nil, fail("Cannot verify the saved media lease or Tailscale address.")
+		}
+	}
+	var fresh []mediaPort
+	lease := &mediaLease{Compose: compose, IP: ip, Ports: map[string]int{}}
+	for _, p := range ports {
+		port, ok := prior.Ports[p.Name]
+		if !ok {
+			for _, service := range object(saved, "services") {
+				if _, exists := object(asObject(service), "labels")["devkit.media."+p.Name]; exists {
+					return nil, fail("Saved media mapping %s is missing from its lease.", p.Name)
+				}
+			}
+			fresh = append(fresh, p)
+			continue
+		}
+		service := object(object(saved, "services"), p.Service)
+		binding := net.JoinHostPort(ip, strconv.Itoa(port)) + "/" + p.Protocol
+		if port < mediaPortFirst || port > mediaPortLast || str(object(service, "labels"), "devkit.media."+p.Name) != binding {
+			return nil, fail("Media lease conflicts with saved mapping for %s.", p.Name)
+		}
+		lease.Ports[p.Name] = port
+	}
+	if !allowNew && (len(fresh) > 0 || len(ports) != len(prior.Ports)) {
+		return nil, fail("End sharing before changing media allocations.")
+	}
+	allocated, err := allocateMediaPorts(ip, fresh, used)
 	if err != nil {
 		return nil, err
 	}
-	variables := map[string]string{"DEVKIT_MEDIA_IP": ip}
-	for _, p := range cfg.MediaPorts {
-		variables[p.envKey()] = strconv.Itoa(allocated[p.Name])
+	for name, port := range allocated {
+		lease.Ports[name] = port
 	}
-	resolved, err := render(root, cfg, mode, withEnv(env, variables), metadata)
-	if err != nil {
-		return nil, err
-	}
-	lease := mediaLease{resolve(path), ip, allocated}
-	return resolved, publishPreviewCompose(path, resolved, metadata, &lease)
+	return lease, nil
 }
 
 func releaseMediaPorts(path string) error {
