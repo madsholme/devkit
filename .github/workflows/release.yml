@@ -32,8 +32,11 @@ jobs:
           go test ./...
           python3 tests/bootstrap_acceptance.py
 
-      - name: Install backup encryption tools
-        run: sudo apt-get update && sudo apt-get install -y age
+      - name: Install backup and VM test tools
+        run: sudo apt-get update && sudo apt-get install -y age qemu-utils
+
+      - name: Verify new VM overlay provisioning
+        run: python3 tests/vm_overlay_test.py
 
       - name: Verify guided unseal and DNS credential restoration
         run: DEVKIT_GUIDED_SETUP_TEST=1 python3 tests/guided_setup_acceptance.py

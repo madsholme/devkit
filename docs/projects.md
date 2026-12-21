@@ -690,6 +690,44 @@ viewer URI and commands. A dual-protocol VM is labeled **VNC + SPICE** regardles
 of argument order. A VNC-only VM still needs SPICE enabled in its launcher before
 SPICE can be selected. TLS/socket configurations retain their manual client guidance.
 
+### New Fedora overlays on AMD
+
+On AMD CPU families 16 and newer, the stock Fedora `mcelog` daemon rejects
+the processor and can leave an otherwise healthy guest in the degraded state.
+The [upstream CPU check](https://github.com/andikleen/mcelog/blob/master/mcelog.c)
+explains the cutoff. The Devkit VM skill includes a creator for trusted,
+installed qcow2 bases with host CPU passthrough. Run it on the **VM host**
+as the normal VM owner, once for each new disk. For example, on Fedora with
+the Codex skill installed, use the following in a provisioning script.
+
+```sh
+# One-time prerequisite on Fedora AMD hosts
+sudo dnf install python3-libguestfs qemu-img
+devkit agents skills install
+devkit agents skills status --json
+
+# Use an existing private directory and an unused output path
+/usr/bin/python3 -I "$HOME/.agents/skills/devkit-vms/create-overlay.py" "$base" "$disk"
+```
+
+Keep the base and its backing chain stable and read-only. The creator builds
+a temporary overlay, then publishes it only if the destination is still free.
+On affected hosts a network-isolated libguestfs appliance checks for a single
+installed OS with exact `ID=fedora`. It removes only the stock
+`multi-user.target.wants/mcelog.service` link to the packaged unit.
+It preserves custom units, masks and overrides. Other CPU families skip the
+appliance. Bazzite, other distributions, ambiguous or unrecognized images,
+and images without the stock link receive an unchanged overlay. Inspection
+errors abort creation. Use a separate first-boot step for installer media
+or images that cannot be inspected offline.
+
+After boot, verify `systemctl is-enabled mcelog.service` reports `disabled`
+for a previously enabled stock unit and check `systemctl --failed` inside the guest.
+To undo the change in a guest, run `sudo systemctl enable mcelog.service` there.
+Devkit inventory and lifecycle commands leave guest disks alone. Existing
+project launchers need to call the helper when creating disks. Updating the
+skill by itself does not rewrite launchers or change existing guests.
+
 ### VM connection rule
 
 Agents use the bundled `devkit-vms` skill when creating, changing, starting or

@@ -32,6 +32,24 @@ public dashboard hostname as a SPICE endpoint. A loopback listener requires a tu
 Binding a port does not create a client route: away access requires an active VPN
 and applicable tailnet policy. Check routing on the client as well as the host.
 
+## New Fedora VMs on AMD
+
+During authorized creation or cloning, build each new Fedora qcow2 overlay
+on the VM host with the `create-overlay.py` shipped beside this file. Use
+`/usr/bin/python3 -I /absolute/path/to/devkit-vms/create-overlay.py BASE NEW_DISK`
+in the creator in place of its `qemu-img create` call. Keep the project's
+ownership, base validation and cleanup checks. Verify the installed skill is
+current first. AMD family 16 and newer require the system Python guestfs
+bindings. Stop on provisioning errors. Never target a base or existing disk.
+
+The helper disables stock Fedora mcelog.service before first boot on these
+hosts. For fresh installs from media, include the equivalent guest-only step
+after package installation on those AMD hosts. Verify exact OS ID `fedora`
+and an unsupported AMD CPU inside the new guest, skip absent, masked or custom
+units, disable the stock unit and clear only its failed state if needed.
+Verify disabled/inactive and check for other failed units. Never change host
+services, Bazzite, or existing guests during discovery, start or restart.
+
 ## Launcher rules
 
 - Reserve fixed, distinct per-VM ports for SPICE and guest SSH. Preserve disks,

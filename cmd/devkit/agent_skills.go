@@ -32,15 +32,46 @@ func canonicalSecretsSkill() []byte {
 func secretsSkillStatus(dir string) string {
 	return agentSkillStatus(dir, secretsSkillVersion, canonicalSecretsSkill())
 }
+
+//go:embed agent-assets/devkit-vms/create-overlay.py
+var vmOverlayCreator []byte
+
+type skillFile struct {
+	name, manifest string
+	content        []byte
+}
+
+func skillFiles(dir string, content []byte) []skillFile {
+	files := []skillFile{{"SKILL.md", ".devkit-managed.json", content}}
+	if filepath.Base(dir) == "devkit-vms" {
+		files = append(files, skillFile{"create-overlay.py", ".devkit-overlay.json", vmOverlayCreator})
+	}
+	return files
+}
+
 func agentSkillStatus(dir, version string, content []byte) string {
-	b, e := readPrivate(filepath.Join(dir, "SKILL.md"), 128<<10)
+	status := "current"
+	for _, file := range skillFiles(dir, content) {
+		switch state := file.status(dir, version); state {
+		case "current":
+		case "missing", "outdated":
+			status = state
+		default:
+			return state // Preserve edits even when another file needs repair.
+		}
+	}
+	return status
+}
+
+func (file skillFile) status(dir, version string) string {
+	b, e := readPrivate(filepath.Join(dir, file.name), 128<<10)
 	if os.IsNotExist(e) {
 		return "missing"
 	}
 	if e != nil {
 		return "unsafe"
 	}
-	m, e := readPrivate(filepath.Join(dir, ".devkit-managed.json"), 4096)
+	m, e := readPrivate(filepath.Join(dir, file.manifest), 4096)
 	var manifest secretsSkillManifest
 	if e != nil || json.Unmarshal(m, &manifest) != nil {
 		return "unmanaged"
@@ -48,7 +79,7 @@ func agentSkillStatus(dir, version string, content []byte) string {
 	if skillHash(b) != manifest.Hash {
 		return "edited"
 	}
-	if manifest.Version != version || !bytes.Equal(b, content) {
+	if manifest.Version != version || !bytes.Equal(b, file.content) {
 		return "outdated"
 	}
 	return "current"
@@ -67,12 +98,23 @@ func installAgentSkill(dir, version string, content []byte) error {
 	if e := privateDir(dir); e != nil {
 		return e
 	}
-	b := content
-	if e := writePrivate(filepath.Join(dir, "SKILL.md"), b); e != nil {
-		return e
+	for _, file := range skillFiles(dir, content) {
+		switch state := file.status(dir, version); state {
+		case "current":
+			continue
+		case "missing", "outdated":
+		default:
+			return fail("Preserving %s file %s at %s", state, file.name, dir)
+		}
+		if e := writePrivate(filepath.Join(dir, file.name), file.content); e != nil {
+			return e
+		}
+		manifest, _ := json.Marshal(secretsSkillManifest{version, skillHash(file.content)})
+		if e := writePrivate(filepath.Join(dir, file.manifest), manifest); e != nil {
+			return e
+		}
 	}
-	manifest, _ := json.Marshal(secretsSkillManifest{version, skillHash(b)})
-	return writePrivate(filepath.Join(dir, ".devkit-managed.json"), manifest)
+	return nil
 }
 
 const secretsInstructionBody = "## Development credentials with Devkit\n\nUse the devkit-secrets skill whenever creating, generating, saving or using development usernames, passwords or API tokens, or connecting an external application to Devkit secrets or managed OpenBao. Store credentials through Devkit's integrated vault so the human can find and copy them in this project's Secrets tab.\n\n- Run from the intended project checkout. Check `devkit secrets context --json` and `devkit secrets list --json` before creating credentials; reuse suitable existing entries instead of silently replacing them. Follow the skill for registration or context mismatches.\n- Save a username and its password together as a login entry (`--type login`) with a descriptive key such as `dev-admin`, not the username. Standalone passwords and API tokens remain single-value secrets. Do not silently combine or delete existing entries.\n- Choose an explicit scope. Use worktree scope for temporary checkout credentials; choose branch or project scope only when sharing is intended. Worktree overrides branch, which overrides project. Never modify an inherited parent merely to create a local override.\n- Generate and store passwords with `devkit secrets generate`; send existing values through protected stdin or hidden prompts. Follow the skill for paired-login input and explicit username/password environment mappings.\n- Use `devkit secrets run` for runtime injection. Never put credential values in chat, Git, recipes, command arguments, logs or permanent dotenv files. Report only the entry name, scope and location in the Secrets tab.\n- Saving or rotating a vault entry does not create or update the application's account. Apply credentials to the application only within the authorized task, and verify without printing them.\n- Preserve existing Git/T3/agent workflows. Cleanup retention is configurable, including never and automatic off; do not change cleanup settings or delete credentials as an incidental step.\n- If the vault is sealed or unavailable, report it and ask the human to restore access. Never fall back to plaintext storage or read host backend tokens, root tokens or unseal material.\n- External clients use context-bound, least-privilege Devkit API tokens for inherited project secrets; native OpenBao is for separately authorized app-owned storage. Follow the skill for endpoint/auth selection, private token delivery, expiry/revocation and version/confirmation handling. Keep credentials server-side; never bundle them into browser code or reuse host backend/admin tokens. Host provisioning, vault upgrades, encrypted backups and restore/recovery belong to devkit-host under explicit operator authority.\n\nFor branch or project cleanup use devkit project cleanup and follow devkit-secrets for pending retirement after Git releases the branch. A worktree has a separate secret scope.\n"
@@ -314,7 +356,7 @@ func bundledAgentSkills() []bundledAgentSkill {
 	troubleshooting, _ := secretsSkillAssets.ReadFile("agent-assets/devkit-troubleshooting/SKILL.md")
 	return []bundledAgentSkill{
 		{"devkit-secrets", secretsSkillVersion, canonicalSecretsSkill(), secretsInstructionBody},
-		{"devkit-vms", "3", vm, vmInstructionBody},
+		{"devkit-vms", "4", vm, vmInstructionBody},
 		{"devkit-previews", "5", previews, previewsInstructionBody},
 		{"devkit-troubleshooting", "3", troubleshooting, troubleshootingInstructionBody},
 		{"devkit-projects", "5", projects, projectsInstructionBody},

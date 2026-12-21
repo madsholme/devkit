@@ -50,6 +50,14 @@ It checks systemd ordering, runs the generated directory commands in a disposabl
 tree, simulates a fresh boot and tests safe repair of an empty Docker directory
 with mocked ownership. When available, `systemd-analyze verify` validates the unit.
 
+Run `python3 tests/vm_overlay_test.py` to check the AMD family cutoff, Fedora
+identity, custom links, repeated provisioning and failure handling. The
+exclusive creation test uses qemu-img when installed. For a live check, create
+disposable [Fedora and Bazzite overlays](projects.md#new-fedora-overlays-on-amd)
+on an AMD host. Verify the stock link is absent on Fedora, compare Bazzite
+with its base using `qemu-img compare`, and check each offline disk with
+`qemu-img check`. Keep active VM disks out of these tests.
+
 Build the binary, then run `DEVKIT_VM_RUNTIME_TEST=1 python3 tests/vm_runtime_acceptance.py`
 for the optional x86_64 QEMU smoke check. It needs `qemu-system-x86_64` with SPICE and
 `qemu-img`. It creates two paused, 64 MiB TCG guests with no OS, one with a temporary

@@ -584,3 +584,40 @@ func TestCleanupWorkflowDistributed(t *testing.T) {
 		}
 	}
 }
+
+func TestVMOverlayHelperDistribution(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if _, err := managedAgentSkills("install"); err != nil {
+		t.Fatal(err)
+	}
+	for _, client := range skillClients {
+		path := filepath.Join(home, client.folder, "skills", "devkit-vms", "create-overlay.py")
+		original, err := readPrivate(path, 128<<10)
+		if err != nil || len(original) == 0 {
+			t.Fatalf("%s needs the offline creator: %v", client.name, err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		status, err := managedAgentSkillsFor("status", client.name)
+		if err != nil || status[client.name] != "missing" {
+			t.Fatal(status, err)
+		}
+		if _, err := managedAgentSkillsFor("repair", client.name); err != nil {
+			t.Fatal(err)
+		}
+		if data, err := os.ReadFile(path); err != nil || string(data) != string(original) {
+			t.Fatal("repair did not restore the helper", err)
+		}
+		if err := os.WriteFile(path, []byte("custom"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := managedAgentSkillsFor("repair", client.name); err == nil {
+			t.Fatal("edited creator overwritten")
+		}
+		if data, err := os.ReadFile(path); err != nil || string(data) != "custom" {
+			t.Fatal("custom creator lost", err)
+		}
+	}
+}

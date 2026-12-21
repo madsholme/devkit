@@ -57,6 +57,10 @@ overwritten. Inspect and reconcile custom guidance deliberately; repair is not a
 force-overwrite operation. Keep project-specific preview commands and data-retention
 requirements rather than replacing them with generic defaults.
 
+The VM skill also installs [a qcow2 overlay creator](projects.md#new-fedora-overlays-on-amd)
+beside `SKILL.md` for each client. It handles Fedora's incompatible mcelog
+service on AMD hosts. Status and repair check both files and preserve local edits.
+
 Start new agent sessions after installation to refresh discovery. Installed-file
 checks prove distribution, not that an already-running session has loaded new skills.
 The managed project blocks direct relevant tasks to the corresponding skill.
