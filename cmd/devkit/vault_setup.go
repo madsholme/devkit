@@ -152,8 +152,15 @@ func provisionVault(ctx context.Context, root *vaultClient, password string) err
 		if m.Type != "kv" || m.Options["version"] != "2" {
 			return fail("Existing kv mount is not KV v2; refusing to replace it")
 		}
-	} else if e := root.call(ctx, "POST", "sys/mounts/kv", map[string]any{"type": "kv", "options": map[string]string{"version": "2"}}, nil); e != nil {
-		return e
+	} else {
+		// Reserve the registry before creating the first KV mount. Reprovisioning
+		// an existing mount must not replace a lost installation identity.
+		if e := initializeSecretRegistry(); e != nil {
+			return e
+		}
+		if e := root.call(ctx, "POST", "sys/mounts/kv", map[string]any{"type": "kv", "options": map[string]string{"version": "2"}}, nil); e != nil {
+			return e
+		}
 	}
 	if e := configureVaultKV(ctx, root); e != nil {
 		return fmt.Errorf("Configure KV engine: %w", e)
@@ -404,21 +411,7 @@ func vaultCLI(args []string) (int, error) {
 			}
 			requestCtx, requestCancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer requestCancel()
-			var s vaultStatus
-			if e = c.call(requestCtx, "POST", "sys/unseal", map[string]string{"key": key}, &s); e != nil {
-				return 1, e
-			}
-			if s.Sealed {
-				fmt.Fprintf(stdout, "Still sealed: %d/%d shares.\n", s.Progress, s.Threshold)
-			} else {
-				fmt.Fprintln(stdout, "OpenBao unsealed.")
-				if restored, err := restoreDNSCredentials(requestCtx); err != nil {
-					fmt.Fprintln(stdout, "Warning:", dnsRestoreWarning)
-				} else if restored {
-					fmt.Fprintln(stdout, "Restored DNS credentials for Traefik.")
-				}
-			}
-			return 0, nil
+			return unsealVault(requestCtx, c, key)
 		}
 		root, e := terminalSecret(f, r, "Bootstrap root token (revoked after provisioning)")
 		if e != nil {
@@ -438,4 +431,22 @@ func vaultCLI(args []string) (int, error) {
 		return 0, nil
 	}
 	return 2, fail("Unknown vault operation")
+}
+
+func unsealVault(requestCtx context.Context, c *vaultClient, key string) (int, error) {
+	var s vaultStatus
+	if e := c.call(requestCtx, "POST", "sys/unseal", map[string]string{"key": key}, &s); e != nil {
+		return 1, e
+	}
+	if s.Sealed {
+		fmt.Fprintf(stdout, "Still sealed: %d/%d shares.\n", s.Progress, s.Threshold)
+	} else {
+		fmt.Fprintln(stdout, "OpenBao unsealed.")
+		if restored, err := restoreDNSCredentialsForVault(requestCtx, c.address); err != nil {
+			fmt.Fprintln(stdout, "Warning:", dnsRestoreWarning)
+		} else if restored {
+			fmt.Fprintln(stdout, "Restored DNS credentials for Traefik.")
+		}
+	}
+	return 0, nil
 }

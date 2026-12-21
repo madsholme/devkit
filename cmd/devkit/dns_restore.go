@@ -10,14 +10,26 @@ import (
 	"time"
 )
 
+var linkDNSCredential = os.Link
+
 const dnsRestoreWarning = "DNS credential restoration failed. Check devkit doctor and retry with devkit proxy up."
 
-// Traefik mounts the directory, so replacing missing files needs neither a
-// Compose update nor a proxy restart. Leave rotations to explicit proxy up.
+// Maintenance follows the configured vault. CLI unseal pins its original endpoint.
 func restoreDNSCredentials(ctx context.Context) (bool, error) {
+	return restoreDNSCredentialsForVault(ctx, "")
+}
+
+func restoreDNSCredentialsForVault(ctx context.Context, unsealedAddress string) (bool, error) {
 	cfg, err := loadHostConfig()
 	if err != nil || !vaultEnabled(cfg) || cfg.Proxy == nil || cfg.Proxy.DNSProvider != "cloudflare" {
 		return false, err
+	}
+	probe, err := newVaultClient(cfg.Secrets.Address, "")
+	if err != nil {
+		return false, err
+	}
+	if unsealedAddress != "" && probe.address != unsealedAddress {
+		return false, fail("OpenBao address changed")
 	}
 	missing, err := missingDNSCredentials(cfg.Proxy)
 	if err != nil || len(missing) == 0 {
@@ -26,10 +38,6 @@ func restoreDNSCredentials(ctx context.Context) (bool, error) {
 
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	probe, err := newVaultClient(cfg.Secrets.Address, "")
-	if err != nil {
-		return false, err
-	}
 	status, err := probe.status(ctx)
 	if err != nil || status.State != "ready" {
 		return false, err
@@ -56,22 +64,51 @@ func restoreDNSCredentials(ctx context.Context) (bool, error) {
 		}
 		values[path] = value
 	}
+	if err := prepareSecretRuntime(); err != nil {
+		return false, err
+	}
+	staged := map[string]string{}
+	paths := sortedKeys(values)
+	for _, path := range paths {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		tmp, err := stagePrivate(path, []byte(values[path]))
+		if err != nil {
+			return false, err
+		}
+		defer os.Remove(tmp)
+		staged[path] = tmp
+	}
+
 	current, err := loadHostConfig()
 	if err != nil || !vaultEnabled(current) || current.Secrets.Address != cfg.Secrets.Address ||
 		current.Proxy == nil || current.Proxy.DNSProvider != cfg.Proxy.DNSProvider ||
 		!maps.Equal(current.Proxy.DNSEnv, cfg.Proxy.DNSEnv) {
 		return false, fail("DNS configuration changed")
 	}
-	if err := prepareSecretRuntime(); err != nil {
-		return false, err
+	stillMissing, err := missingDNSCredentials(current.Proxy)
+	if err != nil || !maps.Equal(stillMissing, missing) {
+		return false, fail("DNS credential destinations changed")
 	}
-	for _, path := range sortedKeys(values) {
-		if err := ctx.Err(); err != nil {
+
+	// Each link is create-only. A later failure must not undo someone else's
+	// concurrent replacement. Record partial delivery and retry the missing set.
+	for i, path := range paths {
+		err := ctx.Err()
+		if err == nil {
+			err = linkDNSCredential(staged[path], path)
+		}
+		if err != nil {
+			if i > 0 {
+				record(event{Action: "proxy dns restore", Detail: "Partial DNS credential delivery."})
+			}
 			return false, err
 		}
-		if err := publishPrivate(path, []byte(values[path]), os.Link); err != nil {
-			return false, err
-		}
+	}
+	if err := syncPrivateDir(secretRuntimeDir()); err != nil {
+		record(event{Action: "proxy dns restore", Detail: "DNS credentials delivered but directory sync failed."})
+		return false, err
 	}
 	happened("proxy dns restore", "", "")
 	return true, nil

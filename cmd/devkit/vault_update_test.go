@@ -77,14 +77,15 @@ func TestVaultBackupRetentionOnlyPrunesOwnedVerifiedCopies(t *testing.T) {
 	cfg := defaultVaultConfig()
 	cfg.Backup.Directory = t.TempDir()
 	cfg.Backup.Retain = 1
-	for i, owner := range []string{"ours", "ours", "other"} {
+	ours := secretID()
+	for i, owner := range []string{ours, ours, secretID()} {
 		id := fmt.Sprintf("20261108T00000%d.000000000Z", i)
 		dir := filepath.Join(cfg.Backup.Directory, id)
 		if e := os.Mkdir(dir, 0700); e != nil {
 			t.Fatal(e)
 		}
-		m := vaultBackupManifest{ID: id, Installation: owner, Files: map[string]string{}}
-		for _, name := range []string{"raft.snap.age", "host.json.age"} {
+		m := vaultBackupManifest{ID: id, Installation: owner, Image: cfg.Image, Files: map[string]string{}}
+		for _, name := range []string{"raft.snap.age", "host.json.age", "registry.json.age", "cleanup.json.age"} {
 			content := []byte("encryptedfixture")
 			if e := writePrivate(filepath.Join(dir, name), content); e != nil {
 				t.Fatal(e)
@@ -97,7 +98,7 @@ func TestVaultBackupRetentionOnlyPrunesOwnedVerifiedCopies(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	if e := pruneVaultBackups(cfg, "ours"); e != nil {
+	if e := pruneVaultBackups(cfg, ours); e != nil {
 		t.Fatal(e)
 	}
 	if exists(filepath.Join(cfg.Backup.Directory, "20261108T000000.000000000Z")) {

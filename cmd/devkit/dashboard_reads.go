@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -43,7 +44,7 @@ type dashboardReads struct {
 	batch     string
 	docker    readCache[[]container]
 	commons   readCache[string]
-	worktrees readCache[worktreeEvidence]
+	worktrees readCache[dashboardInventory]
 	states    readCache[worktreeInfo]
 	controls  readCache[gitControls]
 }
@@ -160,15 +161,31 @@ func dashboardWorktrees(ctx context.Context, root string) (worktreeEvidence, err
 	return parseWorktreeEvidence(out)
 }
 
-func (d *dashboardReads) inventory(ctx context.Context, common string) (worktreeEvidence, error) {
-	return d.worktrees.get(ctx, common, func(ctx context.Context) (worktreeEvidence, error) {
-		return dashboardWorktrees(ctx, common)
+// Keep every registration for absence checks. Only inspect status and
+// recipes for checkouts that still belong to this repository.
+type dashboardInventory struct {
+	evidence   worktreeEvidence
+	visible    []worktree
+	incomplete bool
+}
+
+func (d *dashboardReads) inventory(ctx context.Context, common string) (dashboardInventory, error) {
+	return d.worktrees.get(ctx, common, func(ctx context.Context) (dashboardInventory, error) {
+		inv, err := dashboardWorktrees(ctx, common)
+		if err != nil {
+			return dashboardInventory{}, err
+		}
+		visible, err := verifiedTrees(ctx, common, inv, true)
+		return dashboardInventory{evidence: inv, visible: visible, incomplete: err != nil}, nil
 	})
 }
 
 func (d *dashboardReads) trees(ctx context.Context, common string) ([]worktree, error) {
 	inv, err := d.inventory(ctx, common)
-	return inv.trees(), err
+	if inv.incomplete {
+		err = fail("Some registered checkouts are unavailable.")
+	}
+	return inv.visible, err
 }
 
 func (d *dashboardReads) state(ctx context.Context, path string) (worktreeInfo, error) {
@@ -228,14 +245,69 @@ func managedContainers(rows []container) []container {
 	return result
 }
 
+// Git registrations can outlive a checkout or point at a replaced folder.
+func verifyRegisteredCheckout(ctx context.Context, common, root string) error {
+	actual, err := dashboardGit(ctx, root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil || actual != common {
+		return fail("A checkout no longer matches its Git registration.")
+	}
+	top, err := dashboardGit(ctx, root, "rev-parse", "--show-toplevel")
+	if err != nil || top != root {
+		return fail("A checkout no longer matches its Git registration.")
+	}
+	return nil
+}
+
+func registeredProjectTrees(ctx context.Context, root string) ([]worktree, error) {
+	common, err := dashboardGit(ctx, root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil || !filepath.IsAbs(common) {
+		return nil, fail("Cannot verify project registration.")
+	}
+	return freshDashboardTrees(ctx, common)
+}
+
+// Return verified paths even if another registration is unavailable. Targeted
+// planning may use these paths, but aggregate ownership checks require no error.
+func verifiedTrees(ctx context.Context, common string, inv worktreeEvidence, display bool) ([]worktree, error) {
+	var trees []worktree
+	var problem error
+	for _, r := range inv.records {
+		// A bare repository supplies registrations but has no checkout.
+		if r.Path == common || (!r.locked && r.prunable && confirmedAbsent(r.Path, r.err)) {
+			continue
+		}
+		if !r.present() {
+			problem = fail("A registered checkout is unavailable.")
+			continue
+		}
+		// The main checkout's own .git directory already identifies its display
+		// row. Revalidate every linked path and all action targets with Git.
+		if !display || filepath.Join(r.Path, ".git") != common {
+			if err := verifyRegisteredCheckout(ctx, common, r.Path); err != nil {
+				problem = err
+				continue
+			}
+		}
+		trees = append(trees, r.worktree)
+	}
+	return trees, problem
+}
+
+func registeredInventory(ctx context.Context, common string) (worktreeEvidence, error) {
+	inv, err := dashboardWorktrees(ctx, common)
+	if err != nil {
+		return worktreeEvidence{}, err
+	}
+	return inv.verifyRegistrations(common)
+}
+
 // Keep registration and action planning separate from the display caches.
 var freshDashboardTrees = func(ctx context.Context, common string) ([]worktree, error) {
-	inv, err := dashboardWorktrees(ctx, common)
+	inv, err := registeredInventory(ctx, common)
 	if err != nil {
 		return nil, err
 	}
-	inv, err = inv.verifyRegistrations(common)
-	return inv.trees(), err
+	return verifiedTrees(ctx, common, inv, false)
 }
 
 func freshDashboardRepos(ctx context.Context, containers []container) map[string][]worktree {
@@ -246,9 +318,80 @@ func freshDashboardRepos(ctx context.Context, containers []container) map[string
 }
 
 func knownGitCheckoutContext(ctx context.Context, root string) bool {
-	rows, _ := hostContainers(ctx)
-	for _, trees := range freshDashboardRepos(ctx, managedContainers(rows)) {
-		if _, ok := branchOf(trees, root); ok && root != "" && ctx.Err() == nil {
+	return dashboardCheckoutID(ctx, root) != ""
+}
+
+func dashboardCheckoutID(ctx context.Context, root string) string {
+	return registeredGitCheckout(ctx, root, func() []container {
+		rows, err := hostContainers(ctx)
+		if err != nil {
+			return nil
+		}
+		return managedContainers(rows)
+	})
+}
+
+// A worktree list alone can retain a locked path after deletion or replacement.
+// Start from the requested checkout, verify its repository is watched and check
+// only that repository's fresh registration. Docker is a fallback source.
+func registeredGitCheckout(ctx context.Context, root string, containers func() []container) string {
+	if ctx.Err() != nil || !filepath.IsAbs(root) || filepath.Clean(root) != root {
+		return ""
+	}
+	if _, err := os.Lstat(filepath.Join(root, ".git")); err != nil {
+		return ""
+	}
+	common, err := dashboardGit(ctx, root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil || !filepath.IsAbs(common) {
+		return ""
+	}
+	if !watchedCommon(ctx, common, containers) {
+		return ""
+	}
+	inv, err := registeredInventory(ctx, common)
+	if err != nil {
+		return ""
+	}
+	for _, record := range inv.records {
+		if record.Path == root && record.present() {
+			if verifyRegisteredCheckout(ctx, common, root) == nil && ctx.Err() == nil {
+				return digest(common, root)
+			}
+			return ""
+		}
+	}
+	return ""
+}
+
+func watchedCommon(ctx context.Context, common string, containers func() []container) bool {
+	for _, tree := range watchedRoots() {
+		if ctx.Err() != nil {
+			return false
+		}
+		dotGit := filepath.Join(tree, ".git")
+		info, err := os.Lstat(dotGit)
+		if err != nil {
+			continue
+		}
+		// A normal checkout owns its .git directory. Only gitfiles and
+		// symlinks need Git to resolve a possible common directory elsewhere.
+		if info.IsDir() {
+			if dotGit == common {
+				return true
+			}
+			continue
+		}
+		if info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			if dir, err := dashboardGit(ctx, tree, "rev-parse", "--path-format=absolute", "--git-common-dir"); err == nil && dir == common {
+				return true
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		return false
+	}
+	for _, c := range containers() {
+		if c.Config.Labels["devkit.repository"] == common {
 			return true
 		}
 	}

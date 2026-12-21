@@ -85,7 +85,7 @@ func (p *projectCleanupPlan) planContainers(ctx context.Context, inv worktreeEvi
 		i.fingerprint = fingerprint
 		i.apply = func(ctx context.Context) error { return p.applyPreview(ctx, i, l, path, state, afterUnshare) }
 	}
-	owners, err := existingContainerProjectsWith(rows, func(root string) ([]worktree, error) { return observationTrees(ctx, root) })
+	owners, err := existingContainerProjectsWith(rows, func(root string) ([]worktree, error) { return registeredProjectTrees(ctx, root) })
 	if err != nil {
 		p.add("external", "external", "Registered stacks", "", p.Choices.External).pending("Cannot verify all existing Compose registrations.")
 		return nil
@@ -112,7 +112,7 @@ func (p *projectCleanupPlan) planContainers(ctx context.Context, inv worktreeEvi
 				if err != nil || row.ID != id || containerStopNote(row) != "" || p.checkMembership(ctx) != nil {
 					return row, fail("External registration changed.")
 				}
-				current, err := existingContainerProjectsWith([]container{row}, func(root string) ([]worktree, error) { return observationTrees(ctx, root) })
+				current, err := existingContainerProjectsWith([]container{row}, func(root string) ([]worktree, error) { return registeredProjectTrees(ctx, root) })
 				if err != nil || current[id] != owner {
 					return row, fail("Container owner changed.")
 				}
@@ -146,27 +146,33 @@ func previewCleanupFingerprint(path string, l map[string]string, rows []containe
 	guard := action
 	connector := ""
 	ids := []string{}
+	var members []container
 	for _, c := range rows {
 		labels := c.Config.Labels
 		if labels["devkit.preview"] != id && labels["com.docker.compose.project"] != id {
 			continue
 		}
 		if !fullContainerID.MatchString(c.ID) || labels[managedLabel] != "true" || labels["devkit.repository"] != l["devkit.repository"] || labels["devkit.preview"] != id ||
-			(labels["devkit.service"] != "share" && labels["com.docker.compose.project"] != id) || !matchingPreviewSources(l, []container{c}) {
+			(labels["devkit.service"] != "share" && labels["com.docker.compose.project"] != id) {
 			return "", "", fail("Conflicting Docker ownership.")
 		}
+		members = append(members, c)
+		evidence := fmt.Sprintf("%s:%s:%t", c.ID, c.State.Status, c.HostConfig.AutoRemove)
 		if labels["devkit.service"] == "share" {
 			// A recovery stop never permits share revocation.
 			if connector != "" {
 				return "", "", fail("Conflicting share connectors.")
 			}
 			guard = "unshare"
-			connector = c.ID + ":" + c.State.Status
+			connector = evidence
 			continue
 		} else if action != "remove" && c.HostConfig.AutoRemove {
 			return "", "", fail("Stopping this preview would auto-remove a container. Inspect it before cleanup.")
 		}
-		ids = append(ids, c.ID+":"+c.State.Status)
+		ids = append(ids, evidence)
+	}
+	if !matchingPreviewSources(l, members) {
+		return "", "", fail("Conflicting Docker ownership.")
 	}
 	if err := previewRecoveryGuard(id, guard); err != nil {
 		return "", "", err
@@ -176,7 +182,7 @@ func previewCleanupFingerprint(path string, l map[string]string, rows []containe
 	// and the disappearance of the reviewed connector.
 	fingerprint := func(share string) string {
 		b, _ := json.Marshal(model)
-		return digest(string(b), strings.Join(ids, ","), share)
+		return digest(action, string(b), strings.Join(ids, ","), share)
 	}
 	before := fingerprint(connector)
 	if connector == "" {
@@ -192,7 +198,7 @@ func (p *projectCleanupPlan) applyPreview(ctx context.Context, i *cleanupItem, l
 		return err
 	}
 	defer unlock()
-	check := func(expected string) error {
+	check := func(rows []container, expected string) error {
 		inv, err := cleanupMembership(ctx, p.checkout)
 		if err != nil {
 			return err
@@ -201,33 +207,36 @@ func (p *projectCleanupPlan) applyPreview(ctx context.Context, i *cleanupItem, l
 		if now != state || !slices.Equal(inv.trees(), p.trees) {
 			return fail("Preview changed.")
 		}
-		rows, err := hostContainers(ctx)
-		if err != nil {
-			return err
-		}
 		fp, _, err := previewCleanupFingerprint(path, l, rows, i.Action)
 		if err != nil || fp != expected {
 			return fail("Preview changed.")
 		}
 		return ctx.Err()
 	}
-	if err := check(i.fingerprint); err != nil {
+	rows, err := hostContainers(ctx)
+	if err != nil {
+		return err
+	}
+	expected := i.fingerprint
+	if err := check(rows, expected); err != nil {
 		return err
 	}
 	if afterUnshare != "" {
-		if err := gcSilentUnshare(i.ID); err != nil {
+		if err := quietUnshare(ctx, i.ID); err != nil {
 			return err
 		}
-		if err := check(afterUnshare); err != nil {
-			return err
-		}
+		expected = afterUnshare
+	}
+	op := previewCleanup{
+		validate: func(members []container) error { return check(members, expected) },
+		run:      quietComposeRunner(ctx),
 	}
 	action := "stop"
 	if i.Action == "remove" {
 		action = "destroy"
-		err = gcSilentDestroy(path)
+		err = op.destroy(ctx, path)
 	} else {
-		err = runPreviewCleanup(path, "stop", quietComposeCleanup)
+		err = op.execute(ctx, path, "stop")
 		if err == nil {
 			err = recordRecoveryStop(i.ID)
 		}

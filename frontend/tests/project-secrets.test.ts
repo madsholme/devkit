@@ -117,3 +117,67 @@ it('selects a registered branch by ID without changing the checkout', async () =
   expect(request).toHaveBeenLastCalledWith({ operation: 'list', root: '/repo', scope: 'worktree' })
   view.unmount()
 })
+
+it.each([true, false])('keeps owned login mappings when the parent differs (owned mapped: %s)', async mapped => {
+  const mapping = { username_env: 'APP_USER', password_env: 'APP_PASSWORD' }
+  const login = { name: 'admin', type: 'login', deleted: false, updated: '2026-11-09T00:00:00Z' }
+  request.mockImplementation(async q => ({
+    context: { project: 'p', worktree: 'w', root: q.root },
+    records: [
+      { ...login, resource: 'p', scope: 'project', inherited: true, effective: false, version: 3, ...(!mapped && mapping) },
+      { ...login, resource: 'w', scope: 'worktree', inherited: false, effective: true, version: 1, ...(mapped && mapping) },
+    ],
+  }))
+  const view = mount(ProjectSecrets, { props: { root: '/repo', defaultScope: 'worktree' } })
+  await flushPromises()
+  await view.get('input[aria-label="Name"]').setValue('admin')
+  expect((view.get('input[type="checkbox"]').element as HTMLInputElement).checked).toBe(mapped)
+  await view.get('input[aria-label="Username"]').setValue('synthetic-user')
+  await view.get('input[aria-label="Password"]').setValue('synthetic-password')
+  await view.get('form').trigger('submit')
+  await flushPromises()
+  const save = request.mock.calls.find(([q]) => q.operation === 'set')?.[0]
+  expect(save).toMatchObject({ resource: 'w', expected: 1, clear_env: !mapped })
+  expect(save.username_env).toBe(mapped ? 'APP_USER' : undefined)
+  expect(save.password_env).toBe(mapped ? 'APP_PASSWORD' : undefined)
+  view.unmount()
+})
+
+it('creates an override from only the effective inherited login', async () => {
+  const login = { name: 'admin', type: 'login', inherited: true, deleted: false, updated: '2026-11-09T00:00:00Z', version: 2 }
+  request.mockImplementation(async q => ({
+    context: { project: 'p', branch: 'b', worktree: 'w', root: q.root },
+    records: [
+      { ...login, resource: 'b', scope: 'branch', effective: true, username_env: 'BRANCH_USER', password_env: 'BRANCH_PASSWORD' },
+      { ...login, resource: 'p', scope: 'project', effective: false },
+    ],
+  }))
+  const view = mount(ProjectSecrets, { props: { root: '/repo', defaultScope: 'worktree' } })
+  await flushPromises()
+  await view.get('input[aria-label="Name"]').setValue('admin')
+  await view.get('input[aria-label="Username"]').setValue('synthetic-user')
+  await view.get('input[aria-label="Password"]').setValue('synthetic-password')
+  await view.get('form').trigger('submit')
+  await flushPromises()
+  expect(request).toHaveBeenCalledWith(expect.objectContaining({
+    operation: 'set', resource: 'w', expected: 0, username_env: 'BRANCH_USER', password_env: 'BRANCH_PASSWORD',
+  }))
+  view.unmount()
+})
+
+it.each(['Reveal', 'Copy'])('discards a changed effective source before %s', async label => {
+  const view = mount(ProjectSecrets, { props: { root: '/repo', defaultScope: 'worktree' } })
+  await flushPromises()
+  request.mockImplementationOnce(async q => ({
+    context: { project: 'p', worktree: 'w', root: q.root },
+    records: [{ name: q.key, resource: 'p', scope: 'project', effective: true, inherited: true }],
+    value: 'unexpected-source',
+  }))
+  const row = view.findAll('tbody tr')[1]!
+  await (label === 'Copy' ? row.get('button[aria-label="Copy password: APP_PASSWORD"]') : row.findAll('button').find(b => b.text() === 'Reveal')!).trigger('click')
+  await flushPromises()
+  expect(writeText).not.toHaveBeenCalled()
+  expect(view.find('output').exists()).toBe(false)
+  expect(view.get('[role="alert"]').text()).toContain('owner changed')
+  view.unmount()
+})

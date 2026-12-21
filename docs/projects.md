@@ -35,6 +35,9 @@ These are per-preview execution artifacts for restart/cleanup, not a task regist
 ## Create a project
 
 Configure `projects_dir` in the host config and create that parent directory first.
+Discovery supports up to 128 direct, non-hidden folders, including folders without
+a recipe. Devkit checks the limit while reserving the new folder so concurrent
+creations cannot take the same remaining slot. Files and symlinks do not count.
 Configure `git config --global user.name` and `git config --global user.email` for the
 host account running devkit. Then use **Projects → Create Project** after signing in,
 or run from any directory:
@@ -49,9 +52,12 @@ cat notes.md | devkit project create third-app --agents-file -
 The name is 1–32 lowercase letters, digits or hyphens, starting with a letter or digit.
 Creation copies the built-in `project-template` into `projects_dir/NAME`: the sample Python
 app, message, Dockerfile, live/review Compose files, `devkit.json`, T3 actions, AGENTS.md,
-CLAUDE.md and both dotfiles. It sets the recipe's project slug, initializes Git on `main`
-and commits all starter files once. The template is embedded in the binary; it does not
-clone the devkit repository or its history. No files need to be removed during creation.
+CLAUDE.md and both dotfiles. Devkit sets the recipe's project slug, initializes Git on
+`main` and verifies the staged paths and contents against the customized starter
+before committing. Global Git ignores cannot omit starter files. Other files added
+during creation stay local. If the staged tree differs, creation stops before the
+commit and retains the folder for inspection. The binary embeds the starter files
+and creates a fresh Git history without cloning devkit.
 Adapt the sample app, Dockerfile and recipes together afterward for your own stack.
 
 The optional remote accepts HTTPS or SSH (including `git@host:owner/repo.git`) without
@@ -91,19 +97,24 @@ create-and-push operation verifies the full workflow. GitHub enforces organizati
 policies and token permissions.
 
 Creation never adopts an existing repository. It creates an empty remote only after
-the local initial commit succeeds, then sets an HTTPS origin. Initial push uses the
-host credential for this one operation, with hooks disabled, redirects refused, and
-no force push. The token is never saved in the project, Git config, URLs, arguments,
-job output or history. Later Git operations require separately configured credentials
+the local initial commit succeeds, then sets an HTTPS origin. If you request an
+initial push, Devkit pushes the verified commit by ID. Later commits and tags stay
+local. Devkit then sets `origin/main` as the upstream if `main` still contains
+the initial commit. The push uses the host credential for this one operation,
+disables hooks, refuses redirects and never force pushes. The token stays out of
+the project, Git config, URLs, arguments, job output and history.
+Later Git operations require separately configured credentials
 (for example an [exact project credential binding](secrets.md#integration-credentials-and-existing-host-import));
 the host integration token is not automatically shared with projects.
 
 If GitHub rejects creation or its result is uncertain, the local project is retained.
 Inspect the reported GitHub URL before retrying; devkit never retries creation or
 deletes remote repositories automatically. If setting origin or pushing fails, the
-created remote is retained too. For a failed push, inspect both sides, configure Git
-credentials, and run `git push -u origin main` inside the retained project. Do not
-rerun project creation against an existing local folder.
+created remote is retained too. For a failed push, inspect both sides and configure Git
+credentials. Run `git push -u origin main` inside the retained project only after
+checking that every commit on `main` should be published. If the push succeeded
+but tracking failed, inspect the branches before setting the upstream manually.
+Do not rerun project creation against an existing local folder.
 
 Additional instructions are UTF-8 text up to 16 KiB, appended under **Project-specific
 instructions** in AGENTS.md. Existing devkit guidance stays intact; CLAUDE.md references
@@ -128,6 +139,13 @@ The main checkout is Git's original working directory, not necessarily the `main
 Independent clones remain separate; repeated discovery of one repository is deduplicated.
 Child symlinks and nested folders are not scanned. Keep explicit `vm_projects` for
 VM recipes outside that parent.
+
+Linked checkouts must still report their registered Git common directory and
+exact top level. A locked worktree can be used while present. Missing or
+replaced paths are excluded from dashboard targets. Operations that require a
+complete ownership check, including registered Compose controls, remain blocked
+until ambiguous registrations are resolved. Dashboard Git and preview jobs and
+linked document saves recheck their selected repository before acting.
 
 Sign in to the dashboard and use **Launch containers** on the main checkout or a
 worktree to run `devkit up` there. It needs a Git checkout and a valid recipe whose
@@ -351,8 +369,10 @@ devkit restart --vm native-ubuntu22-task30 # stop, wait, then start
 devkit vms --json                         # includes stopped managed guests/control_id
 ```
 
-Names and UUIDs resolve within the current project's recipe when present;
-otherwise they must uniquely identify a discovered definition. The opaque
+Names and UUIDs resolve only within the nearest project recipe, even if it has
+no VM mappings. Outside a recipe, a name or UUID must uniquely identify a
+discovered definition. If discovery cannot determine the scope, the command
+stops before running an adapter or editing a recipe. The opaque
 `control_id` shown by `vms` works anywhere and is what dashboard buttons use.
 Use `projects_dir` or `vm_projects` above so the dashboard can still discover a VM's recipe after
 its last guest stops. Settings are read again when an action runs; removing
@@ -362,8 +382,9 @@ existing meanings, and `destroy --vm` is unsupported.
 
 Each start or stop step has a timeout (default 120 seconds, maximum 600), including
 its command and state polling. A successful start means the process/domain is
-running; it does not promise the guest OS, SSH or applications are ready. A restart
-never launches the replacement until stop succeeds. A timeout reports failure
+running. The guest OS, SSH or applications may still be starting. Restart requires
+a running guest and waits for a successful stop before launching its replacement.
+For a stopped guest, use `devkit start --vm TARGET`. A timeout reports failure
 without escalating to a forced shutdown of a detached guest. Timed-out launcher
 process groups are cancelled, including their shell children; a guest incorrectly
 left in that group may be terminated too. Launchers must detach guests before
@@ -433,10 +454,18 @@ moves user files or changes cleanup policy during this operation.
 
 Review `data.targets` for planned, kept and pending items. An absent confirmation
 means there is nothing ready to apply. A changed target or option invalidates
-the plan. Application reports each result and exits nonzero for pending or failed
+the plan. Cleanup checks the source labels across all containers in each
+preview, including its share connector. It checks the reviewed container IDs,
+states, auto-removal settings and saved configuration again immediately before
+running Compose. A preview with an auto-removing service stays pending when
+you choose stop.
+
+Application reports each result and exits nonzero for pending or failed
 work. A failure stops the sequence and leaves subsequent planned targets marked
-`not_attempted`. Earlier changes remain in effect. Check Docker, VM recipes and
-`devkit secrets cleanup status --json` before retrying. No automatic retry runs.
+`not_attempted`. Earlier changes remain in effect. If a dashboard job times
+out, Docker may still finish a request it already received. Check Docker, VM
+recipes and `devkit secrets cleanup status --json` before retrying. No automatic
+retry runs.
 
 ### Inspect a project before cleanup
 
@@ -713,11 +742,14 @@ devkit agents skills status --json
 Keep the base and its backing chain stable and read-only. The creator builds
 a temporary overlay, then publishes it only if the destination is still free.
 On affected hosts a network-isolated libguestfs appliance checks for a single
-installed OS with exact `ID=fedora`. It removes only the stock
-`multi-user.target.wants/mcelog.service` link to the packaged unit.
-It preserves custom units, masks and overrides. Other CPU families skip the
-appliance. Bazzite, other distributions, ambiguous or unrecognized images,
-and images without the stock link receive an unchanged overlay. Inspection
+installed OS with exactly one `ID=fedora` assignment. It inspects separate
+`/usr` and `/usr/local` filesystems read-only. It removes only the stock
+`multi-user.target.wants/mcelog.service` link when the unit matches the SHA-256
+digest shipped in Fedora 43–45 and has no local replacement, mask or unit-specific
+drop-ins. Unknown unit versions and additional mounts at or below `/etc`,
+`/usr/lib` or `/usr/local/lib` leave the overlay unchanged. Other CPU families
+skip the appliance. Bazzite, other distributions, ambiguous or unrecognized
+images, and images without the stock link receive an unchanged overlay. Inspection
 errors abort creation. Use a separate first-boot step for installer media
 or images that cannot be inspected offline.
 
@@ -821,7 +853,9 @@ grant no launcher control; existing exact-instance native stop capability stays
 separate. Opaque launchers are not executed or interpreted as desired hardware.
 Stopped listeners, future disk/firmware settings and remote client reachability
 remain unknown. No new disk or `qemu-img` probes run. A wildcard bind does not verify
-a firewall guard; public listeners fail validation.
+a firewall guard. A public SPICE, VNC or forwarded SSH listener fails validation
+even when the guest also has private listeners. The report flags the issue
+without publishing the public address or generating client commands for it.
 
 `devkit restart --vm TARGET --dry-run --json` explains the exact configured control
 ID, provider, observed state, stop/start sequence and blockers. It performs no

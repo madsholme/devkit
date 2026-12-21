@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -233,5 +234,131 @@ func TestDNSRestorePreservesConcurrentChanges(t *testing.T) {
 				t.Fatal("reported success without restoring")
 			}
 		})
+	}
+}
+
+func TestDNSRestoreRechecksWholeSetBeforePublishing(t *testing.T) {
+	p := managedDNSProxy()
+	p.DNSEnv["CF_ZONE_API_TOKEN"] = secretSource{OpenBao: "openbao://devkit/integrations/cloudflare/dns"}
+	var delivered atomic.Bool
+	path, _, _ := dnsRestoreFixture(t, p, func() {
+		if !delivered.Swap(true) {
+			if _, err := writeRuntimeSecret("dns-CF_ZONE_API_TOKEN", "manual"); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	if restored, err := restoreDNSCredentials(t.Context()); restored || err == nil {
+		t.Fatal("expected a changed destination to block the batch")
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatal("published the first credential despite a competing second file")
+	}
+	if events, err := readHistory("", 0); err != nil || len(events) != 0 {
+		t.Fatal("recorded delivery before publication")
+	}
+	if restored, err := restoreDNSCredentials(t.Context()); !restored || err != nil {
+		t.Fatal("retry failed", err)
+	}
+	for name, want := range map[string]string{"dns-CF_DNS_API_TOKEN": "dns-SENTINEL", "dns-CF_ZONE_API_TOKEN": "manual"} {
+		if b, err := readPrivate(filepath.Join(secretRuntimeDir(), name), 1024); err != nil || string(b) != want {
+			t.Fatal("incorrect credential after retry", name, err)
+		}
+	}
+	events, err := readHistory("", 0)
+	if err != nil || len(events) != 1 || !events[0].OK || events[0].Action != "proxy dns restore" {
+		t.Fatal("expected only the successful retry in history")
+	}
+}
+
+func TestDNSRestoreRecordsLateFailureAndRetries(t *testing.T) {
+	for _, kind := range []string{"cancellation", "competing file"} {
+		t.Run(kind, func(t *testing.T) {
+			p := managedDNSProxy()
+			p.DNSEnv["CF_ZONE_API_TOKEN"] = secretSource{OpenBao: "openbao://devkit/integrations/cloudflare/dns"}
+			path, _, _ := dnsRestoreFixture(t, p, nil)
+			zone := filepath.Join(secretRuntimeDir(), "dns-CF_ZONE_API_TOKEN")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			swap(t, &linkDNSCredential, func(src, dst string) error {
+				if err := os.Link(src, dst); err != nil {
+					return err
+				}
+				if dst == path {
+					if kind == "cancellation" {
+						cancel()
+					} else if err := writePrivate(zone, []byte("manual")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return nil
+			})
+			if restored, err := restoreDNSCredentials(ctx); restored || err == nil {
+				t.Fatal("late failure reported success")
+			}
+			events, err := readHistory("", 0)
+			if err != nil || len(events) != 1 || events[0].OK || events[0].Action != "proxy dns restore" || !strings.Contains(events[0].Detail, "Partial") {
+				t.Fatal("missing partial delivery in history")
+			}
+			if data, err := os.ReadFile(historyPath()); err != nil || strings.Contains(string(data), "SENTINEL") {
+				t.Fatal("unsafe or missing history")
+			}
+			if b, err := readPrivate(path, 1024); err != nil || string(b) != "dns-SENTINEL" {
+				t.Fatal("missing first credential")
+			}
+			if restored, err := restoreDNSCredentials(t.Context()); err != nil || restored != (kind == "cancellation") {
+				t.Fatal("retry must restore only missing credentials", err)
+			}
+			want := "dns-SENTINEL"
+			if kind == "competing file" {
+				want = "manual"
+			}
+			if b, err := readPrivate(zone, 1024); err != nil || string(b) != want {
+				t.Fatal("incorrect zone credential after retry", err)
+			}
+			if files, err := os.ReadDir(secretRuntimeDir()); err != nil || len(files) != 2 {
+				t.Fatal("staging files leaked", err)
+			}
+		})
+	}
+}
+
+func TestDNSRestorePinsUnsealAddress(t *testing.T) {
+	path, _, reads := dnsRestoreFixture(t, managedDNSProxy(), nil)
+	replacement, err := loadVaultConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.URL.Path != "/v1/sys/unseal" {
+			t.Error("unexpected request to original vault")
+			w.WriteHeader(400)
+			return
+		}
+		if err := saveVaultConfig(replacement); err != nil {
+			t.Error(err)
+		}
+		fmt.Fprint(w, `{"initialized":true,"sealed":false}`)
+	}))
+	defer original.Close()
+	cfg := replacement
+	cfg.Address = original.URL
+	if err := saveVaultConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	client, err := newVaultClient(cfg.Address, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	swap(t, &stdout, io.Writer(&out))
+	if code, err := unsealVault(t.Context(), client, "test-share"); err != nil || code != 0 {
+		t.Fatal("unseal should still succeed", err)
+	}
+	if reads.Load() != 0 {
+		t.Fatal("sent backend identity to a different vault after unseal")
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) || !strings.Contains(out.String(), dnsRestoreWarning) {
+		t.Fatal("expected a warning without credential delivery")
 	}
 }

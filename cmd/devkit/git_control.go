@@ -127,14 +127,14 @@ func checkoutGitControls(ctx context.Context, root string, observed worktreeInfo
 }
 
 func knownGitCheckout(root string) bool {
-	// A Docker failure must not disable projects registered through other sources.
-	containers, _ := dockerContainers()
-	for _, trees := range knownRepos(containers) {
-		if _, ok := branchOf(trees, root); ok && root != "" {
-			return true
+	id := registeredGitCheckout(context.Background(), root, func() []container {
+		rows, err := dockerContainers()
+		if err != nil {
+			return nil
 		}
-	}
-	return false
+		return rows
+	})
+	return id != "" && matchesDashboardCheckout(id)
 }
 
 func planGitAction(ctx context.Context, req actionRequest) (plannedAction, error) {
@@ -142,11 +142,11 @@ func planGitAction(ctx context.Context, req actionRequest) (plannedAction, error
 	if action != "fetch" && action != "sync" && action != "push" {
 		return plannedAction{}, fail("Unsupported Git action.")
 	}
-	if !knownGitCheckoutContext(ctx, req.Worktree) {
-		return plannedAction{}, fail("Not a worktree of a repository devkit knows.")
+	if id := dashboardCheckoutID(ctx, req.Worktree); id != "" {
+		return plannedAction{args: []string{"git", action, "--dashboard"}, dir: req.Worktree, checkoutID: id,
+			target: "worktree " + req.Worktree, title: action + " origin · " + filepath.Base(req.Worktree)}, nil
 	}
-	return plannedAction{args: []string{"git", action, "--dashboard"}, dir: req.Worktree,
-		target: "worktree " + req.Worktree, title: action + " origin · " + filepath.Base(req.Worktree)}, nil
+	return plannedAction{}, fail("Not a worktree of a repository devkit knows.")
 }
 
 func runGitAction(root, action string, dashboard bool) error {

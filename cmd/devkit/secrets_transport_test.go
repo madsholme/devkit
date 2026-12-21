@@ -83,3 +83,80 @@ func TestSecretsProjectProtocolRejectsOperatorRoutes(t *testing.T) {
 		}
 	}
 }
+
+func TestSecretsDashboardPinsKeyOwnersAcrossBranchChanges(t *testing.T) {
+	secretFixture(t)
+	repo := newGitRepo(t)
+	cfg, err := readConfigFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg["projects_dir"] = repo.temp
+	if err := writeConfigFile(cfg); err != nil {
+		t.Fatal(err)
+	}
+	swap(t, &dockerContainers, withContainers())
+	swap(t, &hostContainers, withDashboardContainers())
+	run := cleanupTestRun(t, repo.root)
+	main := run(secretRequest{Operation: "register"}).Context
+	run(secretRequest{Operation: "set", Scope: "branch", Key: "TOKEN", Value: "main-fixture"})
+	run(secretRequest{Operation: "set", Scope: "project", Key: "SHARED", Value: "project-fixture"})
+	repo.git("switch", "-c", "release")
+	release := run(secretRequest{Operation: "register"}).Context
+	run(secretRequest{Operation: "set", Scope: "branch", Key: "TOKEN", Value: "release-fixture"})
+
+	request := func(q secretRequest, want int) secretResponse {
+		t.Helper()
+		q.Root = repo.root
+		b, err := json.Marshal(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest("POST", "http://devkit.test/api/secrets", strings.NewReader(string(b)))
+		secretProtocolHandlerFor(true, true).ServeHTTP(w, req)
+		if w.Code != want {
+			t.Errorf("%s %s: got status %d, want %d", q.Operation, q.Key, w.Code, want)
+		}
+		var result secretResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+			t.Fatalf("%s: invalid JSON response: %v", q.Operation, err)
+		}
+		if want != http.StatusOK && (result.Value != "" || result.History != nil || result.Confirmation != "") {
+			t.Errorf("%s returned a value, history or confirmation after an owner conflict", q.Operation)
+		}
+		return result
+	}
+	for _, op := range []string{"get", "history", "rotate", "set", "update", "generate", "delete", "restore"} {
+		q := secretRequest{Operation: op, Scope: "branch", Resource: main.Branch, Key: "TOKEN", Expected: 1}
+		if op == "get" {
+			q.Reveal = true
+		}
+		if op == "set" || op == "update" {
+			q.Value = "test-update"
+		}
+		request(q, http.StatusConflict)
+		q.Resource = ""
+		request(q, http.StatusConflict)
+	}
+	request(secretRequest{Operation: "generate", Scope: "branch", Resource: main.Branch, Key: "NEW"}, http.StatusConflict)
+	if got := run(secretRequest{Operation: "get", Scope: "branch", Key: "TOKEN", Reveal: true}); got.Value != "release-fixture" {
+		t.Fatal("stale request changed the other branch's value")
+	}
+	if len(run(secretRequest{Operation: "list", Scope: "branch"}).Records) != 2 {
+		t.Fatal("stale request created a new secret")
+	}
+	get := secretRequest{Operation: "get", Scope: "worktree", Key: "TOKEN", Resource: main.Branch, Reveal: true}
+	request(get, http.StatusConflict)
+	get.Resource = release.Branch
+	if request(get, http.StatusOK).Value != "release-fixture" {
+		t.Fatal("did not return inherited value from the correct branch")
+	}
+	get.Key, get.Resource = "SHARED", main.Project
+	if request(get, http.StatusOK).Value != "project-fixture" {
+		t.Fatal("did not return inherited project value")
+	}
+	request(secretRequest{Operation: "generate", Scope: "worktree", Resource: release.Worktree, Key: "SHARED"}, http.StatusOK)
+	request(get, http.StatusConflict)
+	request(secretRequest{Operation: "rotate", Scope: "branch", Branch: main.Branch, Resource: main.Branch, Key: "TOKEN", Expected: 1}, http.StatusOK)
+}

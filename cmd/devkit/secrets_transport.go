@@ -304,10 +304,15 @@ func secretProtocolHandlerFor(operator, browser bool) http.Handler {
 			http.Error(w, "Checkout is not in the host project inventory", 403)
 			return
 		}
+		q.requireOwner = browser
 		out, e := executeSecret(r.Context(), q)
 		w.Header().Set("Content-Type", "application/json")
 		if e != nil {
-			w.WriteHeader(400)
+			status := http.StatusBadRequest
+			if browser && e == errSecretOwnerChanged {
+				status = http.StatusConflict
+			}
+			w.WriteHeader(status)
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": e.Error()})
 			return
 		}

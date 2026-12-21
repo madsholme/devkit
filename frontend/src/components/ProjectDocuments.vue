@@ -30,6 +30,8 @@ const router = useRouter()
 const checkout = computed(() =>
   typeof route.query.tree === 'string' ? route.query.tree : props.main
 )
+const registered = computed(() => props.checkouts.some((t) => t.path === checkout.value))
+const missingCheckout = 'This checkout is no longer in the project inventory.'
 const options = computed(() =>
   props.checkouts.map((t) => ({
     value: t.path,
@@ -128,8 +130,7 @@ async function load() {
   document.value = null
   editing.value = false
   creating.value = false
-  if (!props.checkouts.some((t) => t.path === checkout.value)) {
-    error.value = 'This checkout is no longer in the project inventory.'
+  if (!registered.value) {
     loading.value = false
     files.value = []
     return
@@ -168,6 +169,7 @@ watch(
   { immediate: true }
 )
 function startEdit() {
+  if (!registered.value) return
   if (!state.session.signed_in) {
     openDialog('signin')
     return
@@ -181,6 +183,7 @@ function startEdit() {
   error.value = ''
 }
 function startNew() {
+  if (!registered.value || loading.value || saving.value) return
   if (!state.session.signed_in) {
     openDialog('signin')
     return
@@ -208,7 +211,7 @@ async function reload() {
   }
 }
 async function save() {
-  if (saving.value || draftBytes.value > 262144) return
+  if (!registered.value || saving.value || draftBytes.value > 262144) return
   saving.value = true
   error.value = ''
   notice.value = ''
@@ -276,11 +279,11 @@ async function save() {
       <div class="document-toolbar-actions">
         <Button variant="outline" :disabled="saving || loading" @click="reload"
           ><RefreshCw :size="15" />Reload</Button
-        ><Button :disabled="saving" @click="startNew"><Plus :size="16" />New document</Button>
+        ><Button :disabled="saving || loading || !registered" @click="startNew"><Plus :size="16" />New document</Button>
       </div>
     </div>
     <p class="note document-checkout-path">{{ checkout }}</p>
-    <InventoryNotice :text="error" error /><InventoryNotice
+    <InventoryNotice :text="registered ? error : missingCheckout" error /><InventoryNotice
       v-for="warning in warnings"
       :key="warning"
       :text="warning"
@@ -395,7 +398,7 @@ async function save() {
                 >Cancel</Button
               ><Button
                 type="submit"
-                :disabled="saving || draftBytes > 262144 || (creating && !newPath)"
+                :disabled="!registered || saving || draftBytes > 262144 || (creating && !newPath)"
                 ><Save :size="15" />{{ saving ? 'Saving…' : 'Save document' }}</Button
               >
             </div>
@@ -409,7 +412,7 @@ async function save() {
                 {{ document.editable ? 'Working tree document' : 'Root document · read-only' }}
               </p>
             </div>
-            <Button v-if="document.editable" variant="outline" @click="startEdit"
+            <Button v-if="document.editable" variant="outline" :disabled="!registered" @click="startEdit"
               ><Pencil :size="15" />Edit</Button
             >
           </header>

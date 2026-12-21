@@ -71,6 +71,7 @@ func TestVaultReferencesFailClosed(t *testing.T) {
 }
 
 func TestVaultProvisionRestrictedIdentity(t *testing.T) {
+	t.Setenv("DEVKIT_STATE_DIR", t.TempDir())
 	t.Setenv("DEVKIT_CONFIG_DIR", t.TempDir())
 	var policy string
 	var revoked bool
@@ -154,6 +155,11 @@ func TestVaultProvisionRestrictedIdentity(t *testing.T) {
 	rejectBackend = false
 	if e := provisionVault(context.Background(), c, "human-password-123"); e != nil {
 		t.Fatal(e)
+	}
+	first, err := loadSecretRegistry()
+	second, err2 := loadSecretRegistry()
+	if err != nil || err2 != nil || first.Installation == "" || first.Installation != second.Installation {
+		t.Fatal("provision did not persist an installation identity")
 	}
 	if strings.Contains(policy, `path "*"`) || strings.Contains(policy, "sys/init") || !strings.Contains(policy, "kv/data/projects/") {
 		t.Fatalf("bad backend policy %s", policy)

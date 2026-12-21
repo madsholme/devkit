@@ -280,6 +280,9 @@ func validateRebuildRuntime(op rebuildOperation, rows []container) (bool, error)
 	if !recovering && (len(seen) != len(services) || (running && stopped)) {
 		return false, fail("All saved services must be observed in one consistent running/stopped state")
 	}
+	if op.Stopped && running {
+		return false, fail("A preview recorded as stopped has running services. Inspect the runtime before recovery.")
+	}
 	return running, nil
 }
 
@@ -422,15 +425,14 @@ func makeRebuildPlan(name string, recover bool) rebuildPlan {
 	if _, shared, err := shareFor(name); err != nil || shared {
 		return bad("rebuild.share", "Active sharing or unavailable share inventory blocks rebuild; end sharing explicitly first.")
 	}
+	// A failed startup can leave only created or exited containers. Only the
+	// original plan or an explicit, verified stop can request staging alone.
 	if !recover {
 		op.Stopped = !running
 		for _, c := range rows {
 			op.Images[c.Config.Labels["com.docker.compose.service"]] = c.Image
 			op.Runtime = append(op.Runtime, projectContainerView(c))
 		}
-	}
-	if recover && !running && len(rows) > 0 {
-		op.Stopped = true
 	}
 	p.op = op
 	services := sortedKeys(object(model, "services"))
@@ -443,8 +445,10 @@ func makeRebuildPlan(name string, recover bool) rebuildPlan {
 	p.report.Data = map[string]any{"preview": name, "url": l["devkit.url"], "apply": false, "recover": recover, "services": services, "build_services": builds, "source_head": head, "dirty": dirty != "", "runtime": map[bool]string{true: "running", false: "stopped"}[running], "phase": firstOf(op.Phase, "planned")}
 	p.report.add("rebuild.plan", "ok", name, "Preview identity, observed storage and supported changes are consistent.")
 	p.report.add("rebuild.data", "warn", name, "Devkit retains storage; Dockerfiles and new application code can modify data. No project hooks run. A live worktree build is not a reproducible commit build.")
-	if !running {
+	if op.Stopped {
 		p.report.add("rebuild.health", "warn", name, "Stopped preview stays stopped; runtime verification waits for an explicit start.")
+	} else if !running {
+		p.report.add("rebuild.health", "warn", name, "Recovery will retry startup and verify the recorded candidate.")
 	}
 	return p
 }

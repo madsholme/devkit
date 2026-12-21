@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -87,7 +88,7 @@ func createVaultBackup() (string, error) {
 	defer unlock()
 	return createVaultBackupLocked()
 }
-func createVaultBackupLocked() (id string, err error) {
+func createVaultBackupLocked() (string, error) {
 	cfg, e := loadVaultConfig()
 	if e != nil {
 		return "", e
@@ -101,7 +102,7 @@ func createVaultBackupLocked() (id string, err error) {
 	if e = privateDir(cfg.Backup.Directory); e != nil {
 		return "", e
 	}
-	id = time.Now().UTC().Format("20060102T150405.000000000Z")
+	id := time.Now().UTC().Format("20060102T150405.000000000Z")
 	dir, e := os.MkdirTemp(cfg.Backup.Directory, ".incomplete-")
 	if e != nil {
 		return "", e
@@ -117,28 +118,32 @@ func createVaultBackupLocked() (id string, err error) {
 	if e != nil || status.State != "ready" {
 		return "", fail("OpenBao must be ready before backup")
 	}
-	registry, e := loadSecretRegistry()
+	// Backup is a reader of the existing installation. Never initialize or
+	// advance a missing registry, even for an automatic or pre-upgrade backup.
+	registryBytes, e := restoreReadOptional(filepath.Join(secretStateDir(), "registry.json"), 16<<20)
+	if os.IsNotExist(e) {
+		return "", fail("Secrets registry missing. Restore the matching registry before backing up")
+	}
 	if e != nil {
 		return "", e
 	}
-	if e = saveSecretRegistry(&registry); e != nil {
+	var registry secretRegistry
+	if e = restoreDecode(registryBytes, &registry); e != nil {
 		return "", e
 	}
-	// Quiesce Traefik only when its existing project is present; absence is recorded.
-	proxyID, e := probe("docker", "compose", "-f", filepath.Join(proxyDir(), "compose.yaml"), "ps", "-q", "traefik")
-	proxyConfigured := exists(filepath.Join(proxyDir(), "compose.yaml"))
-	if proxyConfigured && (e != nil || !regexp.MustCompile(`^[a-f0-9]{12,64}$`).MatchString(proxyID)) {
-		return "", fail("Cannot identify the configured Traefik container for a complete backup")
+	if registry.Pending != nil {
+		return "", fail("Reconcile the interrupted secret operation before backing up")
 	}
-	if proxyConfigured {
-		if _, e = runCommand([]string{"docker", "stop", proxyID}, runOpts{capture: true, quiet: true}); e != nil {
-			return "", fail("Could not pause Traefik for a consistent backup")
-		}
-		defer func() {
-			if _, restartErr := runCommand([]string{"docker", "start", proxyID}, runOpts{capture: true, quiet: true}); restartErr != nil {
-				err = fail("Backup captured but Traefik restart failed; restart the proxy explicitly")
-			}
-		}()
+	if e = validateRecoveryRegistry(&registry); e != nil {
+		return "", e
+	}
+	cleanup, e := loadCleanupConfig()
+	if e != nil {
+		return "", e
+	}
+	cleanupBytes, e := json.MarshalIndent(cleanup, "", "  ")
+	if e != nil {
+		return "", e
 	}
 	req, e := http.NewRequestWithContext(ctx, "GET", c.address+"/v1/sys/storage/raft/snapshot", nil)
 	if e != nil {
@@ -156,18 +161,13 @@ func createVaultBackupLocked() (id string, err error) {
 	if e = encryptBackupPart(ctx, dir, "raft.snap", cfg.Backup.Recipient, resp.Body); e != nil {
 		return "", e
 	}
-	for _, name := range []string{"registry.json", "cleanup.json"} {
-		b, e := readPrivate(filepath.Join(secretStateDir(), name), 16<<20)
-		if os.IsNotExist(e) {
-			continue
-		}
-		if e != nil {
-			return "", e
-		}
-		if e = encryptBackupPart(ctx, dir, name, cfg.Backup.Recipient, strings.NewReader(string(b))); e != nil {
-			return "", e
-		}
+	if e = encryptBackupPart(ctx, dir, "registry.json", cfg.Backup.Recipient, bytes.NewReader(registryBytes)); e != nil {
+		return "", e
 	}
+	if e = encryptBackupPart(ctx, dir, "cleanup.json", cfg.Backup.Recipient, bytes.NewReader(cleanupBytes)); e != nil {
+		return "", e
+	}
+	proxyConfigured := exists(filepath.Join(proxyDir(), "compose.yaml"))
 	host, e := loadHostConfig()
 	if e != nil {
 		return "", e
@@ -180,22 +180,8 @@ func createVaultBackupLocked() (id string, err error) {
 		if host.Proxy == nil {
 			return "", fail("Proxy configuration missing; refusing incomplete certificate backup")
 		}
-		// Container mounts are selected by the exact verified proxy ID, never by a user path.
-		reader, writer := io.Pipe()
-		cmd := exec.CommandContext(ctx, "docker", "run", "--rm", "--network", "none", "--entrypoint", "tar", "--volumes-from", proxyID+":ro", firstOf(host.Proxy.Image, defaultTraefik), "-C", "/certs", "-cf", "-", ".")
-		cmd.Stdout = writer
-		if e = cmd.Start(); e != nil {
-			reader.Close()
-			writer.Close()
-			return "", fail("Cannot read the proxy certificate volume")
-		}
-		done := make(chan error, 1)
-		go func() { e := cmd.Wait(); writer.CloseWithError(e); done <- e }()
-		e = encryptBackupPart(ctx, dir, "acme.tar", cfg.Backup.Recipient, reader)
-		reader.Close()
-		captureErr := <-done
-		if e != nil || captureErr != nil {
-			return "", fail("Certificate backup failed")
+		if e = backupProxyCertificates(ctx, dir, cfg.Backup.Recipient, firstOf(host.Proxy.Image, defaultTraefik)); e != nil {
+			return "", e
 		}
 	}
 	manifest := vaultBackupManifest{Installation: registry.Installation, ID: id, Created: time.Now().UTC(), Image: cfg.Image, Files: map[string]string{}}
@@ -204,7 +190,11 @@ func createVaultBackupLocked() (id string, err error) {
 		return "", e
 	}
 	for _, entry := range entries {
-		f, e := os.Open(filepath.Join(dir, entry.Name()))
+		limit, ok := restoreComponentLimits[entry.Name()]
+		if !ok {
+			return "", fail("Unexpected backup component")
+		}
+		f, e := restoreOpenPrivate(filepath.Join(dir, entry.Name()), limit+65536)
 		if e != nil {
 			return "", e
 		}
@@ -215,6 +205,12 @@ func createVaultBackupLocked() (id string, err error) {
 			return "", e
 		}
 		manifest.Files[entry.Name()] = hex.EncodeToString(h.Sum(nil))
+	}
+	if e = validateBackupManifest(manifest, id); e != nil {
+		return "", e
+	}
+	if proxyConfigured && manifest.Files["acme.tar.age"] == "" {
+		return "", fail("Certificate backup missing")
 	}
 	b, _ := json.MarshalIndent(manifest, "", "  ")
 	if e = writePrivate(filepath.Join(dir, "manifest.json"), b); e != nil {
@@ -229,6 +225,43 @@ func createVaultBackupLocked() (id string, err error) {
 	happened("vault backup", id, "encrypted snapshot and recovery components; no recovery keys")
 	return id, nil
 }
+
+func backupProxyCertificates(ctx context.Context, dir, recipient, image string) error {
+	var archive bytes.Buffer
+	defer func() { clear(archive.Bytes()) }()
+	if err := captureProxyCertificates(ctx, image, &archive); err != nil {
+		return err
+	}
+	if err := validateRestoreACME(archive.Bytes()); err != nil {
+		return err
+	}
+	return encryptBackupPart(ctx, dir, "acme.tar", recipient, bytes.NewReader(archive.Bytes()))
+}
+
+// Restart Traefik as soon as the bounded snapshot is in memory. Validation
+// and encryption consume those exact bytes without a plaintext file.
+func captureProxyCertificates(ctx context.Context, image string, archive *bytes.Buffer) (err error) {
+	proxyID, e := probe("docker", "compose", "-f", filepath.Join(proxyDir(), "compose.yaml"), "ps", "-q", "traefik")
+	if e != nil || !regexp.MustCompile(`^[a-f0-9]{12,64}$`).MatchString(proxyID) {
+		return fail("Cannot identify the configured Traefik container for a complete backup")
+	}
+	if _, e = runCommand([]string{"docker", "stop", proxyID}, runOpts{capture: true, quiet: true}); e != nil {
+		return fail("Could not pause Traefik for a consistent backup")
+	}
+	defer func() {
+		if _, restartErr := runCommand([]string{"docker", "start", proxyID}, runOpts{capture: true, quiet: true}); restartErr != nil {
+			err = fail("Traefik restart failed during backup. Restart the proxy explicitly")
+		}
+	}()
+	// Container mounts are selected by the exact verified proxy ID, never by a user path.
+	cmd := exec.CommandContext(ctx, "docker", "run", "--rm", "--network", "none", "--entrypoint", "tar", "--volumes-from", proxyID+":ro", image, "-C", "/certs", "-cf", "-", ".")
+	cmd.Stdout = &restoreBoundedWriter{target: archive, remaining: restoreComponentLimits["acme.tar.age"]}
+	if e = cmd.Run(); e != nil {
+		return fail("Certificate backup failed")
+	}
+	return nil
+}
+
 func vaultBackupCLI(args []string) (int, error) {
 	if len(args) > 0 && args[0] == "restore" {
 		return vaultRestoreCLI(args[1:])
@@ -313,38 +346,8 @@ func verifyVaultBackup(cfg vaultConfig, id string) error {
 	return nil
 }
 func verifyVaultBackupComponents(cfg vaultConfig, id string) error {
-	if !regexp.MustCompile(`^[0-9]{8}T[0-9]{6}\.[0-9]{9}Z$`).MatchString(id) {
-		return fail("Invalid backup ID")
-	}
-	dir := filepath.Join(cfg.Backup.Directory, id)
-	if st, e := os.Lstat(dir); e != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
-		return fail("Unsafe backup directory")
-	}
-	b, e := readPrivate(filepath.Join(dir, "manifest.json"), 65536)
-	if e != nil {
-		return e
-	}
-	var m vaultBackupManifest
-	if json.Unmarshal(b, &m) != nil || m.ID != id || m.Files["raft.snap.age"] == "" || m.Files["host.json.age"] == "" {
-		return fail("Incomplete backup manifest")
-	}
-	for name, want := range m.Files {
-		if filepath.Base(name) != name || !strings.HasSuffix(name, ".age") {
-			return fail("Invalid backup component")
-		}
-		fd, e := syscall.Open(filepath.Join(dir, name), syscall.O_RDONLY|syscall.O_NOFOLLOW, 0)
-		if e != nil {
-			return e
-		}
-		f := os.NewFile(uintptr(fd), name)
-		h := sha256.New()
-		_, e = io.Copy(h, f)
-		f.Close()
-		if e != nil || hex.EncodeToString(h.Sum(nil)) != want {
-			return fail("Backup checksum mismatch")
-		}
-	}
-	return nil
+	_, err := inspectRestoreBackup(cfg, id)
+	return err
 }
 
 // Retention touches only verified snapshots from this installation and refuses unknown files.

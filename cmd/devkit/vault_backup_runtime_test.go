@@ -92,6 +92,10 @@ func vaultRuntimeEncryptedRecovery(t *testing.T, cfg vaultConfig, source *vaultC
 	sourceProxy := runtimeRecoveryProxy(t, filepath.Join(proxyDir(), "compose.yaml"), archive)
 	runtimeCertificate(t, sourceProxy.address, certificate)
 	started := runtimeDocker(t, nil, "inspect", "--format", "{{.State.StartedAt}}", sourceProxy.id)
+	registryBefore, err := os.ReadFile(filepath.Join(secretStateDir(), "registry.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	cleanupBefore, err := os.ReadFile(filepath.Join(secretStateDir(), "cleanup.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -102,11 +106,6 @@ func vaultRuntimeEncryptedRecovery(t *testing.T, cfg vaultConfig, source *vaultC
 	} else {
 		id, err = createVaultBackup()
 	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Backup persists the registry under its lock, advancing its generation.
-	registryBefore, err := os.ReadFile(filepath.Join(secretStateDir(), "registry.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

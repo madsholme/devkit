@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -82,6 +85,43 @@ func creationParent(expected string) (string, error) {
 	return parent, nil
 }
 
+func checkProjectCapacity(parent *os.File) error {
+	entries, err := parent.ReadDir(-1)
+	if err != nil {
+		return fail("Cannot inspect the configured projects directory.")
+	}
+	count := 0
+	for _, entry := range entries {
+		if isProjectDirectory(entry) {
+			count++
+			if count >= projectDirectoryLimit {
+				return fail("Project discovery is limited to %d folders. Choose a projects_dir with free capacity before creating a project.", projectDirectoryLimit)
+			}
+		}
+	}
+	return nil
+}
+
+// Serialize just the capacity check and exclusive mkdir on the pinned parent.
+// No failure path deletes a reserved folder, which may contain concurrent edits.
+func reserveProject(root *os.Root, name string) error {
+	parent, err := root.Open(".")
+	if err != nil {
+		return fail("Cannot inspect the configured projects directory.")
+	}
+	defer parent.Close()
+	if err := syscall.Flock(int(parent.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return fail("Cannot lock the projects directory for creation. Try again.")
+	}
+	if err := checkProjectCapacity(parent); err != nil {
+		return err
+	}
+	if err := root.Mkdir(name, 0755); err != nil {
+		return fail("Cannot create %s: the destination already exists or is not writable. Nothing was overwritten.", name)
+	}
+	return nil
+}
+
 // Preflight is repeated by the CLI at execution; the dashboard never chooses a parent path.
 func planProjectCreate(ctx context.Context, req actionRequest) (plannedAction, error) {
 	opts := createProjectOptions{name: req.Name, remote: req.Remote, notes: req.AgentNotes, githubOwner: req.GitHubOwner, githubRepo: req.GitHubRepo, githubPublic: req.GitHubPublic, githubPush: req.GitHubPush}
@@ -94,6 +134,14 @@ func planProjectCreate(ctx context.Context, req actionRequest) (plannedAction, e
 	}
 	if _, err := os.Lstat(filepath.Join(parent, opts.name)); !os.IsNotExist(err) {
 		return plannedAction{}, fail("A file or folder named %s already exists, or the destination cannot be inspected. Nothing was changed.", opts.name)
+	}
+	dir, err := os.Open(parent)
+	if err != nil {
+		return plannedAction{}, fail("Cannot inspect the configured projects directory.")
+	}
+	defer dir.Close()
+	if err := checkProjectCapacity(dir); err != nil {
+		return plannedAction{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -179,13 +227,10 @@ var creationGit = func(ctx context.Context, dir string, identity bool, args ...s
 	cmd := newDashboardCommand(ctx, append([]string{"git"}, args...)...)
 	cmd.Dir = dir
 	cmd.Env = creationGitEnv(identity)
-	// Only the two identity reads need stdout. Never accumulate output
-	// from initialization, remote setup, staging or the initial commit.
+	// Bound identity, tree and object ID output. Never send Git diagnostics to jobs.
 	var out bytes.Buffer
 	writer := &previewLogWriter{out: &out, remaining: dashboardBatchLimit, cancel: cancel}
-	if identity {
-		cmd.Stdout = writer
-	}
+	cmd.Stdout = writer
 	if err := cmd.Run(); err != nil || writer.overflow || ctx.Err() != nil {
 		return "", fail("Git initialization or initial commit failed; check Git installation, disk space and permissions.")
 	}
@@ -202,6 +247,48 @@ func creationIdentity(ctx context.Context, parent string) (string, string, error
 		return "", "", fail("Configure valid git config --global user.name and user.email on the host before creating a project.")
 	}
 	return author, email, nil
+}
+
+// Compare the complete staged tree with the bytes we wrote, including the
+// customized recipe and agent notes. Use the repository's Git object format.
+func commitStarter(git func(...string) (string, error), files map[string][]byte) (string, error) {
+	paths := sortedKeys(files)
+	// Even a host's default XDG ignore file can exclude starter files.
+	if _, err := git(append([]string{"add", "--force", "--"}, paths...)...); err != nil {
+		return "", err
+	}
+	tree, err := git("write-tree")
+	if err != nil {
+		return "", err
+	}
+	listing, err := git("ls-tree", "-r", "-z", tree)
+	if err != nil {
+		return "", err
+	}
+	var expected strings.Builder
+	for _, path := range paths {
+		data := files[path]
+		blob := sha1.New()
+		if len(tree) == sha256.Size*2 {
+			blob = sha256.New()
+		}
+		fmt.Fprintf(blob, "blob %d\x00", len(data))
+		blob.Write(data)
+		fmt.Fprintf(&expected, "100644 blob %x\t%s\x00", blob.Sum(nil), path)
+	}
+	if listing != expected.String() {
+		return "", fail("Staged files changed during creation. No initial commit was made.")
+	}
+	// Commit the verified tree, even if another writer changes the index.
+	// Publish only to a still-unborn main, never replacing an existing branch.
+	commit, err := git("commit-tree", tree, "-m", "Initialize project from devkit template")
+	if err != nil {
+		return "", err
+	}
+	if _, err := git("update-ref", "--no-deref", "refs/heads/main", commit, ""); err != nil {
+		return "", err
+	}
+	return commit, nil
 }
 
 func createProject(opts createProjectOptions) (result error) {
@@ -239,10 +326,8 @@ func createProject(opts createProjectOptions) (result error) {
 			return err
 		}
 	}
-	// Mkdir is the no-clobber reservation across all CLI/dashboard processes. No
-	// failure path recursively deletes it: concurrent user edits must survive.
-	if err := root.Mkdir(opts.name, 0755); err != nil {
-		return fail("Cannot create %s: the destination already exists or is not writable. Nothing was overwritten.", opts.name)
+	if err := reserveProject(root, opts.name); err != nil {
+		return err
 	}
 	destination := filepath.Join(parent, opts.name)
 	defer func() {
@@ -271,6 +356,7 @@ func createProject(opts createProjectOptions) (result error) {
 	// Linux-only devkit: use the open directory through the parent process's fd,
 	// so Git cannot be redirected by a rename/symlink replacing the visible path.
 	gitDir := fmt.Sprintf("/proc/%d/fd/%d", os.Getpid(), directory.Fd())
+	files := map[string][]byte{}
 	err = fs.WalkDir(projecttemplate.Files, ".", func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -300,6 +386,7 @@ func createProject(opts createProjectOptions) (result error) {
 		if path == "AGENTS.md" && strings.TrimSpace(opts.notes) != "" {
 			data = append(data, []byte("\n## Project-specific instructions\n\n"+opts.notes+"\n")...)
 		}
+		files[path] = data
 		f, e := child.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
 		if e != nil {
 			return fail("Cannot copy template file %s without overwriting an existing file.", path)
@@ -329,10 +416,8 @@ func createProject(opts createProjectOptions) (result error) {
 			return err
 		}
 	}
-	if _, err := git("add", "--", "."); err != nil {
-		return err
-	}
-	if _, err := git("commit", "--no-verify", "-m", "Initialize project from devkit template"); err != nil {
+	initial, err := commitStarter(git, files)
+	if err != nil {
 		return err
 	}
 	current, err := root.Lstat(opts.name)
@@ -357,10 +442,17 @@ func createProject(opts createProjectOptions) (result error) {
 			return fail("GitHub repository %s was created, but origin could not be configured. Retain it and configure origin manually.", remote)
 		}
 		if opts.githubPush {
-			if err = projectGitHubPush(ctx, gitDir, remote, githubToken); err != nil {
-				return fail("GitHub repository %s and local origin are retained. Initial push failed or its result is uncertain; inspect the remote and retry from the project with git push -u origin main using configured Git credentials.", remote)
+			if err = projectGitHubPush(ctx, gitDir, remote, githubToken, initial); err != nil {
+				return fail("GitHub repository %s and local origin are retained. Initial push failed or its result is uncertain. Inspect both sides and use git push -u origin main only if main still points to %s.", remote, initial)
 			}
 			happened("github-push", opts.name, "Pushed initial main commit to "+remote)
+			// Pushing an object ID cannot set branch tracking with --set-upstream.
+			if _, err = git("merge-base", "--is-ancestor", initial, "refs/heads/main"); err == nil {
+				_, err = git("branch", "--set-upstream-to=origin/main", "main")
+			}
+			if err != nil {
+				return fail("The initial commit was pushed to %s. Inspect main and configure its upstream manually.", remote)
+			}
 			fmt.Fprintln(stdout, "Pushed initial main commit and set origin/main as upstream.")
 		} else {
 			fmt.Fprintln(stdout, "Configured origin; initial commit was not pushed. To publish later, configure Git credentials and run git push -u origin main.")

@@ -80,18 +80,30 @@ func verifyPreviewCleanup(ctx context.Context, path, action string, before []con
 	return nil
 }
 
-func runPreviewCleanup(path, action string, run func(string, ...string) error) error {
-	ctx := context.Background()
+// A confirmed project operation must check its reviewed evidence against
+// this last inventory, even if an earlier inventory already matched.
+type previewCleanup struct {
+	validate func([]container) error
+	run      func(string, ...string) error
+}
+
+func (op previewCleanup) execute(ctx context.Context, path, action string) error {
 	before, err := previewCleanupMembers(ctx, path, nil)
+	if err == nil && op.validate != nil {
+		err = op.validate(before)
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
 	if err != nil {
 		return previewCleanupBlocked{err}
 	}
 	warning := "Stop may be partial. Please inspect Docker before retrying."
 	if action == "destroy" {
 		warning = destroyWarning
-		err = run(path, "down", "--volumes", "--remove-orphans")
+		err = op.run(path, "down", "--volumes", "--remove-orphans")
 	} else {
-		err = run(path, "stop")
+		err = op.run(path, "stop")
 	}
 	if err == nil {
 		err = verifyPreviewCleanup(ctx, path, action, before)

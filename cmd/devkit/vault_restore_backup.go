@@ -180,6 +180,18 @@ func restoreJSONValue(d *json.Decoder, depth int) error {
 	}
 	return nil
 }
+func validateBackupManifest(m vaultBackupManifest, id string) error {
+	if m.ID != id || !restoreOperationPattern.MatchString(m.Installation) || !pinnedVaultImage.MatchString(m.Image) {
+		return fail("Invalid backup identity or image")
+	}
+	for _, name := range []string{"raft.snap.age", "registry.json.age", "cleanup.json.age", "host.json.age"} {
+		if m.Files[name] == "" {
+			return fail("Backup lacks required recovery components")
+		}
+	}
+	return nil
+}
+
 func inspectRestoreBackup(cfg vaultConfig, id string) (restoreBackup, error) {
 	var result restoreBackup
 	if !restoreIDPattern.MatchString(id) {
@@ -198,13 +210,11 @@ func inspectRestoreBackup(cfg vaultConfig, id string) (restoreBackup, error) {
 		return result, e
 	}
 	m := vaultBackupManifest{}
-	if restoreDecode(b, &m) != nil || m.ID != id || !restoreOperationPattern.MatchString(m.Installation) || !pinnedVaultImage.MatchString(m.Image) {
-		return result, fail("Invalid backup identity or image")
+	if e = restoreDecode(b, &m); e != nil {
+		return result, e
 	}
-	for _, name := range []string{"raft.snap.age", "registry.json.age", "cleanup.json.age", "host.json.age"} {
-		if m.Files[name] == "" {
-			return result, fail("Backup lacks required recovery components")
-		}
+	if e = validateBackupManifest(m, id); e != nil {
+		return result, e
 	}
 	entries, e := os.ReadDir(dir)
 	if e != nil || len(entries) != len(m.Files)+1 {
@@ -316,25 +326,8 @@ func decryptRestoreBackup(ctx context.Context, b restoreBackup, identity string)
 	success = true
 	return result, nil
 }
-func validateRestoreContents(c *restoreContents, b restoreBackup) error {
-	read := func(name string, limit int64, out any) error {
-		v, e := restoreReadPrivate(filepath.Join(c.Root, name), limit)
-		if e != nil {
-			return e
-		}
-		return restoreDecode(v, out)
-	}
-	if e := read("host.json", 65536, &c.Host); e != nil {
-		return e
-	}
-	if c.Host.Vault.Image != b.Manifest.Image || validateVaultConfig(c.Host.Vault) != nil || !filepath.IsAbs(c.Host.DataDirectory) {
-		return fail("Backup host metadata does not match its manifest")
-	}
-	if e := read("registry.json", 16<<20, &c.Registry); e != nil {
-		return e
-	}
-	r := &c.Registry
-	if (r.Schema != 1 && r.Schema != 2) || r.Installation != b.Manifest.Installation || r.Resources == nil || r.Keys == nil || r.Pending != nil || len(r.Resources) > 10000 || len(r.Keys) > 10000 {
+func validateRecoveryRegistry(r *secretRegistry) error {
+	if (r.Schema != 1 && r.Schema != 2) || r.Resources == nil || r.Keys == nil || r.Pending != nil || len(r.Resources) > 10000 || len(r.Keys) > 10000 {
 		return fail("Unsupported or incomplete recovery registry")
 	}
 	for id, v := range r.Resources {
@@ -363,6 +356,32 @@ func validateRestoreContents(c *restoreContents, b restoreBackup) error {
 			return fail("Invalid recovered key ownership")
 		}
 	}
+	return nil
+}
+
+func validateRestoreContents(c *restoreContents, b restoreBackup) error {
+	read := func(name string, limit int64, out any) error {
+		v, e := restoreReadPrivate(filepath.Join(c.Root, name), limit)
+		if e != nil {
+			return e
+		}
+		return restoreDecode(v, out)
+	}
+	if e := read("host.json", 65536, &c.Host); e != nil {
+		return e
+	}
+	if c.Host.Vault.Image != b.Manifest.Image || validateVaultConfig(c.Host.Vault) != nil || !filepath.IsAbs(c.Host.DataDirectory) {
+		return fail("Backup host metadata does not match its manifest")
+	}
+	if e := read("registry.json", 16<<20, &c.Registry); e != nil {
+		return e
+	}
+	if c.Registry.Installation != b.Manifest.Installation {
+		return fail("Recovery registry installation does not match backup")
+	}
+	if e := validateRecoveryRegistry(&c.Registry); e != nil {
+		return e
+	}
 	if e := read("cleanup.json", 65536, &c.Cleanup); e != nil {
 		return e
 	}
@@ -373,7 +392,7 @@ func validateRestoreContents(c *restoreContents, b restoreBackup) error {
 		return fail("Backup certificate declaration mismatch")
 	}
 	if c.Host.ACME {
-		v, e := restoreReadPrivate(filepath.Join(c.Root, "acme.tar"), 32<<20)
+		v, e := restoreReadPrivate(filepath.Join(c.Root, "acme.tar"), restoreComponentLimits["acme.tar.age"])
 		if e != nil {
 			return e
 		}

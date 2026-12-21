@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -93,7 +94,10 @@ func TestProjectGitHubCreatesPrivateUserAndOrgWithoutPush(t *testing.T) {
 		t.Run(owner, func(t *testing.T) {
 			root := creationHost(t)
 			posts := githubFixture(t, owner, 201, `{"name":"demo","owner":{"login":"`+owner+`"},"private":true}`)
-			swap(t, &projectGitHubPush, func(context.Context, string, string, string) error { t.Fatal("push without opt-in"); return nil })
+			swap(t, &projectGitHubPush, func(context.Context, string, string, string, string) error {
+				t.Fatal("push without opt-in")
+				return nil
+			})
 			_, err := dispatch([]string{"project", "create", "app", "--github-owner", owner, "--github-repo", "demo"})
 			if err != nil {
 				t.Fatal(err)
@@ -127,7 +131,10 @@ func TestProjectGitHubFailureRetainsProjectAndNeverPushes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := creationHost(t)
 			posts := githubFixture(t, "octocat", tc.status, tc.body)
-			swap(t, &projectGitHubPush, func(context.Context, string, string, string) error { t.Fatal("pushed after failed create"); return nil })
+			swap(t, &projectGitHubPush, func(context.Context, string, string, string, string) error {
+				t.Fatal("pushed after failed create")
+				return nil
+			})
 			_, err := dispatch([]string{"project", "create", "app", "--github-owner", "octocat", "--github-repo", "demo", "--github-push"})
 			if err == nil || !strings.Contains(err.Error(), "Partial project retained") || strings.Contains(err.Error(), "synthetic-private-token") {
 				t.Fatalf("bad error %v", err)
@@ -141,7 +148,7 @@ func TestProjectGitHubFailureRetainsProjectAndNeverPushes(t *testing.T) {
 func TestProjectGitHubPushFailureRetainsOrigin(t *testing.T) {
 	root := creationHost(t)
 	githubFixture(t, "octocat", 201, `{"name":"demo","owner":{"login":"octocat"},"private":true}`)
-	swap(t, &projectGitHubPush, func(ctx context.Context, dir, remote, token string) error {
+	swap(t, &projectGitHubPush, func(ctx context.Context, dir, remote, token, commit string) error {
 		if remote != "https://github.com/octocat/demo.git" || token != "synthetic-private-token" {
 			t.Fatal("wrong push target/credential")
 		}
@@ -181,14 +188,14 @@ func TestProjectGitHubPushCommandIsolatesCredentials(t *testing.T) {
 	t.Setenv("GIT_TRACE", "/tmp/forbidden-trace")
 	t.Setenv("GIT_CONFIG_COUNT", "9")
 	t.Setenv("GIT_DIR", "/unrelated")
-	cmd := projectGitHubPushCommand(context.Background(), "/pinned", "https://github.com/octocat/demo.git", "sentinel-token")
+	cmd := projectGitHubPushCommand(context.Background(), "/pinned", "https://github.com/octocat/demo.git", "sentinel-token", strings.Repeat("a", 40))
 	args := strings.Join(cmd.Args, " ")
 	for _, forbidden := range []string{"sentinel-token", "--force", "--mirror", "--all"} {
 		if strings.Contains(args, forbidden) {
 			t.Fatalf("unsafe args %s", args)
 		}
 	}
-	for _, required := range []string{"core.hooksPath=/dev/null", "credential.helper=", "http.followRedirects=false", "protocol.allow=never", "protocol.https.allow=always", "--set-upstream origin main:refs/heads/main"} {
+	for _, required := range []string{"core.hooksPath=/dev/null", "credential.helper=", "http.followRedirects=false", "protocol.allow=never", "protocol.https.allow=always", "origin " + strings.Repeat("a", 40) + ":refs/heads/main"} {
 		if !strings.Contains(args, required) {
 			t.Fatalf("missing %s", required)
 		}
@@ -206,27 +213,49 @@ func TestProjectGitHubPushCommandIsolatesCredentials(t *testing.T) {
 }
 
 func TestProjectGitHubInitialPushSetsUpstream(t *testing.T) {
-	root := creationHost(t)
-	githubFixture(t, "octocat", 201, `{"name":"demo","owner":{"login":"octocat"},"private":true}`)
-	bare := filepath.Join(t.TempDir(), "remote.git")
-	createdGit(t, root, "init", "--bare", bare)
-	swap(t, &projectGitHubPush, func(ctx context.Context, dir, remote, token string) error {
-		// Exercise the real push command against a disposable bare remote. Only the
-		// transport/credential settings change; refspec, hooks and upstream stay real.
-		cmd := projectGitHubPushCommand(ctx, dir, remote, token)
-		cmd.Args = append(cmd.Args[:1], append([]string{"-c", "url." + bare + ".insteadOf=" + remote, "-c", "protocol.file.allow=always"}, cmd.Args[1:]...)...)
-		return cmd.Run()
-	})
-	_, err := dispatch([]string{"project", "create", "app", "--github-owner", "octocat", "--github-repo", "demo", "--github-push"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	local := filepath.Join(root, "app")
-	if createdGit(t, local, "rev-parse", "main") != createdGit(t, bare, "rev-parse", "main") {
-		t.Fatal("wrong commit pushed")
-	}
-	if createdGit(t, local, "rev-parse", "--abbrev-ref", "@{upstream}") != "origin/main" {
-		t.Fatal("missing upstream")
+	for _, change := range []string{"unchanged", "advanced", "replaced"} {
+		t.Run(change, func(t *testing.T) {
+			root := creationHost(t)
+			githubFixture(t, "octocat", 201, `{"name":"demo","owner":{"login":"octocat"},"private":true}`)
+			bare := filepath.Join(t.TempDir(), "remote.git")
+			createdGit(t, root, "init", "--bare", bare)
+			var initial string
+			swap(t, &projectGitHubPush, func(ctx context.Context, dir, remote, token, commit string) error {
+				initial = createdGit(t, dir, "rev-parse", "main")
+				switch change {
+				case "advanced":
+					createdGit(t, dir, "config", "push.followTags", "true")
+					createdGit(t, dir, "tag", "-a", "local", "-m", "Keep local")
+					createdGit(t, dir, "commit", "--allow-empty", "-m", "Keep local")
+				case "replaced":
+					createdGit(t, dir, "commit", "--amend", "-m", "Different history")
+				}
+				// Replace only transport settings, preserving the real push and tracking setup.
+				cmd := projectGitHubPushCommand(ctx, dir, remote, token, commit)
+				cmd.Args = append(cmd.Args[:1], append([]string{"-c", "url." + bare + ".insteadOf=" + remote, "-c", "protocol.file.allow=always"}, cmd.Args[1:]...)...)
+				return cmd.Run()
+			})
+			_, err := dispatch([]string{"project", "create", "app", "--github-owner", "octocat", "--github-repo", "demo", "--github-push"})
+			if initial == "" || createdGit(t, bare, "show-ref") != initial+" refs/heads/main" {
+				t.Fatalf("remote should contain only the initial commit on main: %v", err)
+			}
+			local := filepath.Join(root, "app")
+			if change == "replaced" {
+				if err == nil || !strings.Contains(err.Error(), "was pushed") || createdGit(t, local, "for-each-ref", "--format=%(upstream)", "refs/heads/main") != "" {
+					t.Fatalf("assigned upstream to a replacement branch or lost the push result: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if createdGit(t, local, "rev-parse", "--abbrev-ref", "@{upstream}") != "origin/main" || createdGit(t, local, "rev-parse", "@{upstream}") != initial {
+				t.Fatal("missing or incorrect upstream")
+			}
+			if change == "advanced" && createdGit(t, local, "rev-parse", "main^") != initial {
+				t.Fatal("lost the later local commit")
+			}
+		})
 	}
 }
 
@@ -239,6 +268,27 @@ func TestProjectGitHubActionCarriesPublicAndPush(t *testing.T) {
 	args := strings.Join(plan.args, " ")
 	if !strings.Contains(args, "--github-owner team --github-repo demo --github-public --github-push") || strings.Contains(args, "private notes") || plan.stdin != "private notes" {
 		t.Fatalf("bad plan %+v", plan)
+	}
+}
+
+func TestProjectGitHubRejectsChangedStarterBeforeCommit(t *testing.T) {
+	root := creationHost(t)
+	posts := githubFixture(t, "octocat", 201, `{"name":"demo","owner":{"login":"octocat"},"private":true}`)
+	original := creationGit
+	swap(t, &creationGit, func(ctx context.Context, dir string, identity bool, args ...string) (string, error) {
+		if slices.Contains(args, "add") && !slices.Contains(args, "remote") {
+			if err := os.WriteFile(filepath.Join(dir, "app.py"), []byte("edited"), 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return original(ctx, dir, identity, args...)
+	})
+	err := createProject(createProjectOptions{name: "app", githubOwner: "octocat", githubRepo: "demo"})
+	if err == nil || *posts != 0 {
+		t.Fatal("created remote with modified starter")
+	}
+	if got := createdGit(t, filepath.Join(root, "app"), "rev-list", "--all"); got != "" {
+		t.Fatal("committed modified starter")
 	}
 }
 
@@ -266,7 +316,7 @@ func TestProjectGitHubDoesNotCreateRemoteAfterLocalCommitFailure(t *testing.T) {
 	original := creationGit
 	swap(t, &creationGit, func(ctx context.Context, dir string, identity bool, args ...string) (string, error) {
 		for _, arg := range args {
-			if arg == "commit" {
+			if arg == "commit-tree" {
 				return "", fmt.Errorf("disk full")
 			}
 		}

@@ -7,11 +7,9 @@ import (
 	"maps"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
-	"syscall"
 	"time"
 )
 
@@ -157,30 +155,34 @@ func planGC(root, common string) (gcPlan, error) {
 }
 
 // Silent profiles change output plumbing only; mutation/locking code is shared.
-func gcQuietCommand(args ...string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+func gcQuietCommand(parent context.Context, args ...string) error {
+	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
-	cmd.Stdout = io.Discard
-	cmd.Stderr = io.Discard
-	cmd.WaitDelay = time.Second
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	if err := cmd.Run(); err != nil {
+	// Kill and wait for the Docker client group before releasing the preview
+	// lock. Docker may already have accepted the operation.
+	if err := newDashboardCommand(ctx, args...).Run(); err != nil || ctx.Err() != nil {
 		return fail("Cleanup command failed or timed out; it may have partially completed.")
 	}
 	return nil
 }
 
 var gcSilentDestroy = func(path string) error {
-	return destroyPreviewWith(path, quietComposeCleanup)
+	return destroyPreviewWith(path, quietComposeRunner(context.Background()))
 }
-var quietComposeCleanup = func(path string, args ...string) error {
+
+func quietComposeRunner(ctx context.Context) func(string, ...string) error {
+	return func(path string, args ...string) error {
+		return quietComposeCleanup(ctx, path, args...)
+	}
+}
+
+var quietComposeCleanup = func(ctx context.Context, path string, args ...string) error {
 	dir := filepath.Dir(path)
-	return gcQuietCommand(append([]string{"docker", "compose", "--project-directory", dir, "-f", path, "-p", filepath.Base(dir)}, args...)...)
+	return gcQuietCommand(ctx, append([]string{"docker", "compose", "--project-directory", dir, "-f", path, "-p", filepath.Base(dir)}, args...)...)
 }
-var gcSilentUnshare = func(id string) error {
-	return unshareCleanupWith(id, io.Discard, func(container string) error { return gcQuietCommand("docker", "rm", "-f", container) })
+var gcSilentUnshare = func(id string) error { return quietUnshare(context.Background(), id) }
+var quietUnshare = func(ctx context.Context, id string) error {
+	return unshareCleanupWith(id, io.Discard, func(container string) error { return gcQuietCommand(ctx, "docker", "rm", "-f", container) })
 }
 
 // Caller holds the preview lock. Git and Docker are independent of that

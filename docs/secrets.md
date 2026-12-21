@@ -65,11 +65,32 @@ backend identity and creates missing `dns-<KEY>` files with mode `0600`. It
 preserves existing files and leaves Traefik and public shares running as they were.
 There is no persistent plaintext cache.
 
-Successful delivery records `proxy dns restore` in `devkit history`. A delivery
-warning after unseal means the vault opened but DNS delivery needs attention.
-Check `devkit doctor`, the runtime directory and the backend identity. Use
-`devkit proxy up` for a manual retry, to apply a rotated credential or to start
-a stopped proxy. You do not need to submit the recovery shares again.
+Devkit stages the missing files and rechecks the full set before publishing.
+If another writer has supplied a file, Devkit leaves it alone. A failure during
+publication can leave some files in place. `devkit history` records partial
+delivery as a failed `proxy dns restore` and the next maintenance pass retries
+only the missing files.
+
+A delivery warning after unseal means the vault opened but DNS delivery needs
+attention. You do not need to submit the recovery shares again. Check the
+configured vault address, runtime directory and backend identity. The CLI
+skips delivery if the endpoint changed while you were unsealing it.
+Run `devkit doctor` to check the configuration. Use `devkit proxy up` to
+refresh all configured DNS files or start a stopped proxy.
+
+After rotating a managed Cloudflare token, run `devkit proxy up` to write the
+new value. [Compose can keep the existing container](https://docs.docker.com/reference/cli/docker/compose/up/)
+and [Traefik can reuse an ACME client](https://github.com/traefik/traefik/blob/v3.7/pkg/provider/acme/provider.go#L250-L357)
+that [loaded the previous token](https://github.com/go-acme/lego/blob/v5.10.3/providers/dns/cloudflare/cloudflare.go#L94-L137).
+If Traefik stayed running, restart it during a brief HTTPS maintenance window
+so it loads the new credentials on the next DNS challenge.
+
+```sh
+docker compose -f "${DEVKIT_CONFIG_DIR:-$HOME/.config/devkit}/proxy/compose.yaml" restart traefik
+```
+
+Verify a fresh DNS challenge succeeds before retiring the old token.
+An existing certificate can still work with stale credentials.
 
 ## Save and use a password
 
@@ -299,9 +320,36 @@ devkit vault update --image openbao/openbao:VERSION --yes
 
 `--check` without an image reports the currently installed and compiled candidate image; it does not poll a release service. Updates are explicit, accept a newer patch or next minor within the same major, require a successful encrypted backup, preserve the bind directory, and verify the expected running version. A sealed upgraded instance is reported as needing manual unseal. No automatic updates or downgrade of a migrated directory. The [Docker upgrade profile](testing.md#openbao-lite) validates 2.7.1 → 2.7.2 and recovery of its pre-upgrade backup into fresh 2.7.1 storage. Other version transitions need separate validation.
 
-Daily backups run while `devkit web` is running. They stream a Raft snapshot and local recovery metadata through `age`, capture registry/cleanup settings, and encrypt Traefik ACME state when configured. Capturing ACME briefly stops Traefik and attempts restart on every exit path. Incomplete backups are not published. Retention deletes only verified copies belonging to this installation; unknown files stop pruning. Unseal keys, decryption keys, and backend token files are excluded. This is not a full host backup: keep host configuration, Git checkouts/recipes, instruction files and Git helper bindings separately.
+Daily backups run while `devkit web` is running. Devkit streams a Raft snapshot,
+the existing registry, effective cleanup settings (including defaults) and host
+recovery metadata through `age`. When the proxy is configured, Devkit pauses
+Traefik only while reading its ACME archive into memory, then attempts a restart.
+Before encryption, Devkit checks the archive against the same 32 MiB limit and
+file rules as restore. An invalid archive blocks publication and pruning.
+Unseal keys, decryption keys and backend token files are excluded. Back up host configuration, Git checkouts and recipes,
+instruction files and Git helper bindings separately.
 
-`backup verify` checks encrypted component checksums, **not successful decryption or restoration**. Use the restore rehearsal below to test the actual selected backup. Synthetic acceptance does not validate your real backup or public certificate issuance.
+Initial provisioning records the installation identity before creating the KV
+mount. Manual, scheduled and pre-update backups refuse a missing registry or an
+interrupted secret operation. If the registry was lost, follow same-host recovery
+below before registering any projects. On older installations that have never
+had a registry, explicit project enrollment initializes it.
+
+Before a scheduled capture, Devkit saves a one-hour retry window in
+`secrets/maintenance.json` under the state directory. If this file is invalid,
+unreadable or cannot be saved, scheduled backups pause until the issue is
+fixed. DNS delivery, cleanup and backend renewal continue independently.
+After a failure or interruption, Devkit waits until the window expires before
+retrying. A recorded publication schedules the next capture in 24 hours, even
+if pruning fails. If the outcome stays pending, check the backup directory
+and the `devkit-web` service log. Settings → Secrets shows maintenance warnings.
+Incomplete or damaged copies and unknown files inside a backup stop pruning.
+Devkit deletes only verified copies belonging to this installation.
+
+`backup verify` and restore planning check the required encrypted components
+and their checksums. Neither decrypts the contents. Use the restore rehearsal
+below to test the selected backup. Synthetic acceptance does not validate your
+real backup or public certificate issuance.
 
 ### Same-host restore
 

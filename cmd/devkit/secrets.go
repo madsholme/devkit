@@ -36,6 +36,8 @@ type secretRequest struct {
 	Reveal    bool               `json:"reveal,omitempty"`
 	Confirm   string             `json:"confirm,omitempty"`
 	Cleanup   *cleanupConfig     `json:"cleanup,omitempty"`
+
+	requireOwner bool // Dashboard key operations must identify the displayed resource.
 }
 type secretRecord struct {
 	secretEntryMeta
@@ -64,6 +66,7 @@ type secretResponse struct {
 }
 
 var secretsNow = time.Now
+var errSecretOwnerChanged = errors.New("The secret owner changed. Check the scope and select the key again.")
 
 func secretAudit(operation, resource, key string) error {
 	return secretAuditActor(operation, resource, key, "host-owner")
@@ -265,6 +268,20 @@ func executeSecret(ctx context.Context, q secretRequest) (secretResponse, error)
 	}
 	if !vaultSegment.MatchString(q.Key) || q.Key == "." || q.Key == ".." {
 		return out, fail("Invalid secret name")
+	}
+	// Resource is an assertion, never a selector. A read may inherit from an
+	// ancestor, while a write must always target the selected scope itself.
+	if q.requireOwner || q.Resource != "" {
+		owner := selected
+		if q.Operation == "get" || q.Operation == "history" {
+			owner = ""
+			if current := effective[q.Key]; current != nil {
+				owner = current.Resource
+			}
+		}
+		if q.Resource == "" || q.Resource != owner {
+			return secretResponse{}, errSecretOwnerChanged
+		}
 	}
 	key := r.Keys[secretKeyID(selected, q.Key)]
 	switch q.Operation {

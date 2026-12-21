@@ -36,7 +36,7 @@ var vmObservation = func(ctx context.Context) ([]virtualMachine, []projectConfig
 			break
 		}
 		if _, err := os.Stat(filepath.Join(root, ".git")); err == nil {
-			trees, err := worktreesOf(root)
+			trees, err := registeredProjectTrees(ctx, root)
 			if err != nil {
 				warnings = append(warnings, "Git worktree discovery unavailable")
 			} else {
@@ -136,7 +136,7 @@ func lookupVMTarget(target, root string, targets []vmTarget) (vmTarget, bool) {
 	return matches[0], true
 }
 func validateVMConnections(r *operationReport, v virtualMachine) {
-	if len(v.Connections) == 0 {
+	if len(v.Connections) == 0 && !v.publicListener {
 		r.add("vm.connections", "warn", v.ID, "Listeners and client reachability are unknown; a stopped guest supplies no network evidence.")
 		return
 	}
@@ -152,7 +152,7 @@ func validateVMConnections(r *operationReport, v virtualMachine) {
 		case ip.IsLoopback():
 			r.add("vm.listener-private", "warn", v.ID, "Loopback listener supports tunnels; direct private access is unavailable.")
 		case !vmPrivateIP(ip):
-			r.add("vm.listener-public", "fail", v.ID, "Observed listener is outside trusted private address ranges.")
+			v.publicListener = true
 		}
 		key := net.JoinHostPort(c.Listen, strconv.Itoa(c.Port))
 		if ports[key] {
@@ -169,6 +169,9 @@ func validateVMConnections(r *operationReport, v virtualMachine) {
 		if !direct["lan"] || !direct["tailscale"] || !tunnels["lan"] || !tunnels["tailscale"] {
 			r.add("vm.connection-routes", "warn", v.ID, "Home LAN and away VPN direct/tunnel routes are not both observed.")
 		}
+	}
+	if v.publicListener {
+		r.add("vm.listener-public", "fail", v.ID, "Observed listener is outside trusted private address ranges.")
 	}
 	r.add("vm.reachability", "warn", v.ID, "Host observations do not verify LAN/VPN client reachability or firewall policy.")
 }
@@ -271,9 +274,10 @@ func vmRestartPlanCLI(args []string) (int, error) {
 	if len(warnings) > 0 {
 		r.unavailable("vm.inventory", "vm", "VM inventory is incomplete; restart is unavailable.")
 	}
-	root := currentRecipeRoot()
-	if !isFile(configFile(root)) {
-		root = ""
+	root, err := currentVMRecipeRoot()
+	if err != nil {
+		r.unavailable("vm.target", "vm", "Cannot determine the current VM recipe.")
+		return r.write(asJSON)
 	}
 	t, ok := lookupVMTarget(v["--vm"], root, targets)
 	if !ok {

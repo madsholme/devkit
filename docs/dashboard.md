@@ -223,7 +223,9 @@ Keyboard shortcuts are `+`, `-`, `0` (100%) and `F` (Fit). Escape or Close retur
 to the item you opened. The viewer preserves the active picture source, resets when
 the document changes, and releases temporary diagram images when closed.
 
-**New document** and **Edit** require sign-in. Enter a path inside docs/ (for example
+**New document** and **Edit** require sign-in. The checkout must belong to the
+displayed project. If it disappears during editing, saving is disabled and the
+draft stays open. Enter a path inside docs/ (for example
 `plans/release.md`), write Markdown and use **Preview Markdown** before saving. New parent
 folders are created as needed. Saves leave ordinary uncommitted changes in the selected
 checkout; no Git commit or hook is run. Root README and agent guidance cannot be edited here.
@@ -420,9 +422,16 @@ If the server returns a new confirmation token, your change has not been applied
 The dashboard replaces the preview with the latest settings or affected scopes
 and deadlines. Review the changes and confirm again, or cancel. The dashboard
 never retries automatically. Signing out or changing scope clears the review.
-If the owner changes during a key deletion or restore, the dashboard discards
-the review and reloads the list. Check the scope and select the key again.
-Retirement stays disabled until the context and key list agree on the owner.
+The dashboard checks the selected scope's owner before saving, generating,
+rotating, deleting or restoring a key. Reveal, copy and history check the
+effective owner, including inherited keys. If the owner changes, for example
+after a Git branch switch, the dashboard stops the operation and reloads the
+list. Check the scope and select the key again. Writing and retirement stay
+disabled until the context and key list agree on the owner.
+
+Editing a login starts with that scope's own environment mappings. A new
+override starts with the effective inherited login's mappings. Review the
+mapping toggle before saving.
 
 ## One-shot CLI resources
 

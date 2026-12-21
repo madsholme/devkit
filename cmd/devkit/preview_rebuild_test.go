@@ -140,6 +140,72 @@ func TestPreviewRebuildUnbuiltImageReferenceAndCandidateIntegrity(t *testing.T) 
 	}
 }
 
+func TestPreviewRebuildRecoveryHonorsRecordedStop(t *testing.T) {
+	t.Setenv("DEVKIT_STATE_DIR", t.TempDir())
+	repo := newGitRepo(t)
+	t.Chdir(repo.root)
+	name := "retry-start"
+	swap(t, &validationCommand, func([]string, runOpts) (string, error) {
+		return `{"services":{"web":{"image":"sample","volumes":[],"healthcheck":{"test":["CMD","true"]}}}}`, nil
+	})
+	cfg, err := loadConfig(repo.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	labels := map[string]any{"devkit.web": "true", "devkit.url": "https://retry-start.devkit.test"}
+	seed := map[string]any{"services": map[string]any{"web": map[string]any{"labels": labels}}}
+	model, _, err := rebuildModel(repo.root, repo.common, name, cfg, seed, repo.commit, "main", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(runDir(repo.common, name), "compose.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeCompose(path, model); err != nil {
+		t.Fatal(err)
+	}
+	rows := runtimeFixture(t, rebuildOperation{Old: model})
+	swap(t, &rebuildInventory, func(string) ([]container, error) { return rows, nil })
+	swap(t, &dockerContainers, withContainers())
+	starts := 0
+	swap(t, &rebuildCompose, func(_ rebuildOperation, _ string, args ...string) error {
+		if args[0] != "up" {
+			t.Fatalf("unexpected Compose command %v", args)
+		}
+		starts++
+		rows[0].State = containerState{Status: "created"}
+		return fail("startup failed")
+	})
+	for _, recovery := range []bool{false, true} {
+		p := makeRebuildPlan(name, recovery)
+		if p.report.exitCode() != 0 {
+			t.Fatal(p.report)
+		}
+		if err := applyRebuild(&p.op, recovery); err == nil || p.op.Phase != "failed" {
+			t.Fatalf("startup failure cleared recovery: phase %s, error %v", p.op.Phase, err)
+		}
+	}
+	if starts != 2 {
+		t.Fatalf("expected a startup retry, got %d attempts", starts)
+	}
+	if err := recordRecoveryStop(name); err != nil {
+		t.Fatal(err)
+	}
+	rows[0].State = containerState{Status: "running", Running: true}
+	if p := makeRebuildPlan(name, true); p.report.exitCode() == 0 {
+		t.Fatal("accepted a running service after a recorded stop")
+	}
+	rows[0].State = containerState{Status: "exited"}
+	p := makeRebuildPlan(name, true)
+	if p.report.exitCode() != 0 || !p.op.Stopped {
+		t.Fatal(p.report)
+	}
+	if err := applyRebuild(&p.op, true); err != nil || p.op.Phase != "complete" || starts != 2 {
+		t.Fatalf("explicit stop ignored: %d attempts, phase %s, error %v", starts, p.op.Phase, err)
+	}
+}
+
 func TestPreviewRebuildRecoveryStopRequiresObservation(t *testing.T) {
 	old, _ := rebuildModels()
 	name := "recovery-stop"

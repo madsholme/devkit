@@ -39,7 +39,7 @@ func validateExistingCompose(root string, entries []existingCompose) error {
 // Read only explicitly discovered roots and their Git worktrees. Do not follow
 // container-supplied paths to discover recipes. Any incomplete catalog fails closed.
 func existingContainerProjects(rows []container) (map[string]containerProject, error) {
-	return existingContainerProjectsWith(rows, worktreesOf)
+	return existingContainerProjectsWith(rows, func(root string) ([]worktree, error) { return registeredProjectTrees(context.Background(), root) })
 }
 
 func existingContainerProjectsWith(rows []container, treesOf func(string) ([]worktree, error)) (map[string]containerProject, error) {
@@ -131,11 +131,7 @@ func registeredContainer(ctx context.Context, target string) (container, error) 
 		return container{}, fail("Cannot read container inventory; check Docker access.")
 	}
 	owners, err := existingContainerProjectsWith(rows, func(root string) ([]worktree, error) {
-		common, err := dashboardGit(ctx, root, "rev-parse", "--path-format=absolute", "--git-common-dir")
-		if err != nil || !filepath.IsAbs(common) {
-			return nil, fail("Cannot verify project registration.")
-		}
-		return freshDashboardTrees(ctx, common)
+		return registeredProjectTrees(ctx, root)
 	})
 	if ctx.Err() != nil {
 		return container{}, ctx.Err()

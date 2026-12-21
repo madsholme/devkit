@@ -395,3 +395,40 @@ test('wheel zooms without modifiers and touch pinch keeps one-finger panning', a
   await expect(dialog).toHaveCount(0)
  } finally { await context.close() }
 })
+
+test('a checkout from another project cannot be used for a new document', async ({ page }) => {
+  const calls: string[] = []
+  page.on('request', (req) => {
+    if (/\/api\/(action|documents?)\b/.test(req.url())) calls.push(req.url())
+  })
+  await page.goto(url + '?tree=' + encodeURIComponent('/home/demo/Work/beacon'))
+  await expect(page.getByRole('alert')).toContainText('no longer in the project inventory')
+  await expect(page.getByRole('button', { name: 'New document' })).toBeDisabled()
+  expect(calls).toEqual([])
+})
+
+test('inventory drift blocks saving without discarding the draft', async ({ page }) => {
+  let removed = false
+  let posts = 0
+  await page.route('**/api/projects*', async (route) => {
+    const response = await route.fetch()
+    const json = await response.json()
+    if (removed) json.projects[0].worktrees = []
+    await route.fulfill({ json })
+  })
+  page.on('request', (req) => {
+    if (req.url().endsWith('/api/action')) posts++
+  })
+  await page.goto(url + '?tree=' + encodeURIComponent(main + '-review'))
+  await page.getByRole('button', { name: 'Edit', exact: true }).click()
+  await page.getByLabel('Dashboard password').fill('demo-password')
+  await page.getByRole('dialog').getByRole('button', { name: 'Sign in', exact: true }).click()
+  await page.getByRole('button', { name: 'Edit', exact: true }).click()
+  await page.getByLabel('Markdown source').fill('Retain draft')
+  removed = true
+  await page.getByRole('button', { name: 'Refresh', exact: true }).first().click()
+  await expect(page.getByRole('alert')).toContainText('no longer in the project inventory')
+  await expect(page.getByRole('button', { name: 'Save document' })).toBeDisabled()
+  await expect(page.getByLabel('Markdown source')).toHaveValue('Retain draft')
+  expect(posts).toBe(0)
+})

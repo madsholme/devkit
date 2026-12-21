@@ -103,7 +103,7 @@ func watchedRepositories() []string {
 	})
 }
 
-func watchedRepositoriesWith(commonDir func(string) (string, error)) []string {
+func watchedRoots() []string {
 	cfg, err := loadHostConfig()
 	if err != nil {
 		return nil
@@ -115,9 +115,15 @@ func watchedRepositoriesWith(commonDir func(string) (string, error)) []string {
 		trees = append(trees, watched...)
 	}
 	sort.Strings(trees)
+	for i, tree := range trees {
+		trees[i] = resolve(expandHome(tree))
+	}
+	return trees
+}
+
+func watchedRepositoriesWith(commonDir func(string) (string, error)) []string {
 	var found []string
-	for _, tree := range trees {
-		tree = resolve(expandHome(tree))
+	for _, tree := range watchedRoots() {
 		if _, err := os.Stat(filepath.Join(tree, ".git")); err == nil {
 			if common, err := commonDir(tree); err == nil {
 				found = append(found, common)
@@ -258,10 +264,10 @@ func (d *dashboardReads) overview(ctx context.Context) (overviewData, error) {
 	}
 	repos := []repositoryRow{}
 	for _, common := range sortedKeys(commons) {
-		inventory, inventoryErr := d.inventory(ctx, common)
-		incomplete = incomplete || inventoryErr != nil
-		trees := inventory.trees()
-		inventory, inventoryErr = inventory.verifyRegistrations(common)
+		display, inventoryErr := d.inventory(ctx, common)
+		incomplete = incomplete || inventoryErr != nil || display.incomplete
+		trees := display.visible
+		inventory, inventoryErr := display.evidence.verifyRegistrations(common)
 		incomplete = incomplete || inventoryErr != nil
 		states := map[string]worktreeInfo{}
 		for _, t := range trees {

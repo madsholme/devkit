@@ -7,6 +7,10 @@ import tempfile
 
 LINK = "/etc/systemd/system/multi-user.target.wants/mcelog.service"
 UNIT = "/usr/lib/systemd/system/mcelog.service"
+# From the signed x86_64 mcelog RPMs 175-{13.fc43,14.fc44,15.fc45}.
+STOCK_SHA256 = "78d3ea288eebc5583a1ad0ea169ba1f41b20b6db89508b1f501ad61c6d01b056"
+LOCAL_UNIT_DIRS = ("/etc/systemd/system.control", "/etc/systemd/system",
+                   "/etc/systemd/system.attached", "/usr/local/lib/systemd/system")
 
 
 def affected_cpu(cpuinfo):
@@ -18,27 +22,49 @@ def affected_cpu(cpuinfo):
     return fields.get("vendor_id") == "AuthenticAMD" and family.isdecimal() and int(family) >= 16
 
 
+def is_fedora(g):
+    release = "/etc/os-release"
+    if not g.is_symlink(release) and not g.exists(release):
+        release = "/usr/lib/os-release"
+    if not g.is_file(release, followsymlinks=True):
+        return False
+    ids = [line for line in g.cat(release).splitlines() if line.partition("=")[0].strip() == "ID"]
+    return len(ids) == 1 and ids[0] in ("ID=fedora", 'ID="fedora"', "ID='fedora'")
+
+
+def stock_unit(g):
+    # A wants link to the package still activates a higher-priority local unit.
+    for directory in LOCAL_UNIT_DIRS:
+        unit = directory + "/mcelog.service"
+        if g.is_symlink(unit) or g.exists(unit):
+            return False
+    for directory in (*LOCAL_UNIT_DIRS, os.path.dirname(UNIT)):
+        dropins = directory + "/mcelog.service.d"
+        if g.is_symlink(dropins) or g.exists(dropins):
+            return False
+    return (g.is_file(UNIT) and g.realpath(UNIT) == UNIT
+            and g.checksum("sha256", UNIT) == STOCK_SHA256)
+
+
 def disable_mcelog(g):
     roots = g.inspect_os()
     if len(roots) != 1:
         return False
-    root = g.inspect_get_mountpoints(roots[0]).get("/")
-    if not root:
+    mounts = g.inspect_get_mountpoints(roots[0])
+    root = mounts.get("/")
+    # Never inspect shadowed configuration or edit a hidden root copy.
+    if not root or any((path + "/").startswith(("/etc/", "/usr/lib/", "/usr/local/lib/"))
+                       for path in mounts):
         return False
     g.mount_ro(root, "/")
-    release = "/etc/os-release"
-    if not g.is_file(release, followsymlinks=True):
-        release = "/usr/lib/os-release"
-    if not g.is_file(release, followsymlinks=True):
+    for directory in ("/usr", "/usr/local"):
+        if directory in mounts:
+            g.mount_ro(mounts[directory], directory)
+    if not is_fedora(g):
         return False
-    if not any(line in ("ID=fedora", 'ID="fedora"', "ID='fedora'") for line in g.cat(release).splitlines()):
-        return False
-    # Match the Fedora package's single [Install] link. Keep overrides and masks.
     parent = os.path.dirname(LINK)
     if (not g.is_symlink(LINK) or g.realpath(parent) != parent or g.readlink(LINK) != UNIT
-            or not g.is_file(UNIT) or g.is_symlink("/etc/systemd/system/mcelog.service")
-            or g.is_file("/etc/systemd/system/mcelog.service")
-            or g.is_dir("/etc/systemd/system/mcelog.service.d")):
+            or not stock_unit(g)):
         return False
     g.umount_all()
     g.mount(root, "/")

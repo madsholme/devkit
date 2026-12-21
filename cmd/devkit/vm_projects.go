@@ -229,7 +229,8 @@ func readVMProjects(roots []string) ([]projectConfig, []string) {
 				cfg, err := loadConfig(dir)
 				if err != nil {
 					warnings = append(warnings, "A VM project recipe is invalid or unreadable; check devkit.json/devbox.json and its vms selectors.")
-				} else if len(cfg.VMs) > 0 {
+				} else {
+					// A recipe still scopes names and UUIDs when it has no VM mappings.
 					projects = append(projects, cfg)
 				}
 				break
@@ -260,6 +261,22 @@ func readVMProjects(roots []string) ([]projectConfig, []string) {
 		}
 	}
 	return projects, warnings
+}
+
+// Only a confirmed absence of a local recipe permits host-wide name lookup.
+func currentVMRecipeRoot() (string, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", fail("Cannot determine the current directory for VM lookup.")
+	}
+	projects, warnings := readVMProjects([]string{cwd})
+	if len(warnings) != 0 {
+		return "", fail("Cannot determine the current VM recipe: %s", warnings[0])
+	}
+	if len(projects) == 0 {
+		return "", nil
+	}
+	return projects[0].root, nil
 }
 
 func assignVMProjects(rows []virtualMachine, projects []projectConfig) {

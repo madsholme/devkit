@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -20,7 +21,10 @@ func runSecretCleanup(ctx context.Context, now time.Time) error {
 	if e != nil || !cfg.Automatic {
 		return e
 	}
-	r, e := loadSecretRegistry()
+	r, e := readSecretRegistry()
+	if os.IsNotExist(e) {
+		return nil
+	}
 	if e != nil {
 		return e
 	}
@@ -88,9 +92,32 @@ func runSecretCleanup(ctx context.Context, now time.Time) error {
 }
 
 type secretMaintenanceState struct {
-	LastBackup time.Time `json:"last_backup,omitempty"`
-	LastRenew  time.Time `json:"last_renew,omitempty"`
-	Error      string    `json:"error,omitempty"`
+	LastBackup       time.Time `json:"last_backup,omitempty"`
+	RetryBackupAfter time.Time `json:"retry_backup_after,omitempty"`
+	BackupError      string    `json:"backup_error,omitempty"`
+	LastRenew        time.Time `json:"last_renew,omitempty"`
+	Error            string    `json:"error,omitempty"`
+}
+
+func readMaintenanceState(path string) (secretMaintenanceState, error) {
+	b, err := restoreReadOptional(path, 65536)
+	if err != nil {
+		return secretMaintenanceState{}, err
+	}
+	var state *secretMaintenanceState
+	if restoreDecode(b, &state) != nil || state == nil {
+		return secretMaintenanceState{}, fail("Invalid maintenance state")
+	}
+	return *state, nil
+}
+
+func saveMaintenanceState(path string, state secretMaintenanceState) bool {
+	b, err := json.Marshal(state)
+	if err != nil || writePrivate(path, b) != nil {
+		fmt.Fprintln(os.Stderr, "devkit web: cannot save maintenance.json. Check private state storage and the backup schedule.")
+		return false
+	}
+	return true
 }
 
 func runSecretsMaintenance(ctx context.Context) {
@@ -101,12 +128,9 @@ func runSecretsMaintenance(ctx context.Context) {
 	if e != nil || cfg.Provider != "openbao" {
 		return
 	}
-	now := time.Now().UTC()
+	now := secretsNow().UTC()
 	path := filepath.Join(secretStateDir(), "maintenance.json")
-	var state secretMaintenanceState
-	if b, e := readPrivate(path, 65536); e == nil {
-		_ = json.Unmarshal(b, &state)
-	}
+	state, stateErr := readMaintenanceState(path)
 	state.Error = ""
 	// Covers native OpenBao unseal, late web startup and transient delivery failures.
 	_, dnsErr := restoreDNSCredentials(ctx)
@@ -122,12 +146,9 @@ func runSecretsMaintenance(ctx context.Context) {
 			}
 		}
 	}
-	if cfg.Backup.Daily && cfg.Backup.Directory != "" && now.Sub(state.LastBackup) >= 24*time.Hour {
-		if _, e = createVaultBackup(); e == nil {
-			state.LastBackup = now
-		} else {
-			state.Error = e.Error()
-		}
+	if stateErr != nil && !os.IsNotExist(stateErr) {
+		// Preserve an uncertain schedule for repair without blocking independent work.
+		return
 	}
 	if dnsErr != nil {
 		if state.Error != "" {
@@ -135,8 +156,26 @@ func runSecretsMaintenance(ctx context.Context) {
 		}
 		state.Error += dnsRestoreWarning
 	}
-	b, _ := json.Marshal(state)
-	_ = writePrivate(path, b)
+	if cfg.Backup.Daily && cfg.Backup.Directory != "" && now.Sub(state.LastBackup) >= 24*time.Hour && !now.Before(state.RetryBackupAfter) {
+		// Reserve the retry window before taking a snapshot or stopping Traefik.
+		// It survives interruption or a failed write of the final result.
+		state.RetryBackupAfter = now.Add(time.Hour)
+		state.BackupError = "Scheduled backup outcome pending. Check the backup directory."
+		if !saveMaintenanceState(path, state) {
+			return
+		}
+		id, err := createVaultBackup()
+		// A published copy counts even if subsequent retention failed.
+		if id != "" {
+			state.LastBackup = now
+			state.RetryBackupAfter = time.Time{}
+		}
+		state.BackupError = ""
+		if err != nil {
+			state.BackupError = err.Error()
+		}
+	}
+	saveMaintenanceState(path, state)
 }
 func startSecretsMaintenance() func() {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -157,19 +196,15 @@ func startSecretsMaintenance() func() {
 
 // A local status report never prints values or backend credentials.
 func secretsMaintenanceStatus() string {
-	b, e := readPrivate(filepath.Join(secretStateDir(), "maintenance.json"), 65536)
+	s, e := readMaintenanceState(filepath.Join(secretStateDir(), "maintenance.json"))
 	if os.IsNotExist(e) {
 		return "Not yet checked"
 	}
 	if e != nil {
-		return "Maintenance state unavailable"
+		return "Maintenance state unavailable or invalid. Scheduled backups paused."
 	}
-	var s secretMaintenanceState
-	if json.Unmarshal(b, &s) != nil {
-		return "Maintenance state invalid"
-	}
-	if s.Error != "" {
-		return s.Error
+	if s.Error != "" || s.BackupError != "" {
+		return strings.TrimSpace(s.Error + " " + s.BackupError)
 	}
 	return fmt.Sprintf("Last successful backup: %s", s.LastBackup.Format(time.RFC3339))
 }

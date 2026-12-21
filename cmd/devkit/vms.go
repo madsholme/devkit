@@ -72,6 +72,7 @@ type virtualMachine struct {
 	RSSBytes       uint64         `json:"rss_bytes,omitempty"`
 	Connections    []vmConnection `json:"connections"`
 	ConnectionNote string         `json:"connection_note,omitempty"`
+	publicListener bool
 	qmp            string
 	qmpRelative    string
 	qmpIdentity    string
@@ -196,12 +197,21 @@ func vmListener(s string) (string, bool) {
 	return s, ip != nil && (ip.IsLoopback() || vmPrivateIP(ip))
 }
 
+// Validation needs evidence of public binds even though the address itself
+// must never appear in the inventory or generated client commands.
+func (vm *virtualMachine) observeListener(host string, port int) {
+	if ip := net.ParseIP(host); port != 0 && ip != nil && !ip.IsUnspecified() && !ip.IsLoopback() && !vmPrivateIP(ip) {
+		vm.publicListener = true
+	}
+}
+
 func addVMEndpoint(vm *virtualMachine, kind, host, port string) {
 	h, ok := vmListener(host)
 	p := vmPort(port)
 	if ok && p != 0 {
 		vm.Connections = append(vm.Connections, vmConnection{Kind: kind, Port: p, Listen: orDefault(host, "0.0.0.0"), host: h})
 	} else {
+		vm.observeListener(host, p)
 		vm.ConnectionNote = "Connection uses an unsupported address, socket or TLS-only port; use its existing client configuration."
 	}
 }
@@ -407,7 +417,8 @@ func parseQEMU(pid int, args []string) virtualMachine {
 			qmpSeen = true
 		case "-spice":
 			setVMDisplay(&vm, "spice")
-			if vmPort(o["tls-port"]) != 0 {
+			if tlsPort := vmPort(o["tls-port"]); tlsPort != 0 {
+				vm.observeListener(o["addr"], tlsPort)
 				vm.ConnectionNote = "SPICE uses TLS; use its existing viewer and certificate configuration."
 			} else if o["unix"] == "on" {
 				vm.ConnectionNote = "SPICE uses a Unix socket; use its existing client configuration."
@@ -462,9 +473,7 @@ func parseQEMU(pid int, args []string) virtualMachine {
 				}
 				h, p, err := net.SplitHostPort(bind)
 				if err == nil {
-					if _, ok := vmListener(h); ok && vmPort(p) != 0 {
-						addVMEndpoint(&vm, "ssh", h, p)
-					}
+					addVMEndpoint(&vm, "ssh", h, p)
 				}
 			}
 		default:
@@ -686,7 +695,7 @@ func parseDomain(raw, uri string) (virtualMachine, error) {
 		if g.Type == "spice" || g.Type == "vnc" {
 			setVMDisplay(&vm, g.Type)
 			listen := g.Listen
-			unsupported := g.Socket != "" || vmPort(g.TLSPort) != 0
+			unsupported := g.Socket != ""
 			for _, l := range g.Listeners {
 				if l.Type == "socket" || l.Type == "none" {
 					unsupported = true
@@ -694,6 +703,10 @@ func parseDomain(raw, uri string) (virtualMachine, error) {
 				if l.Address != "" {
 					listen = l.Address
 				}
+			}
+			if tlsPort := vmPort(g.TLSPort); !unsupported && tlsPort != 0 {
+				vm.observeListener(listen, tlsPort)
+				unsupported = true
 			}
 			if unsupported {
 				vm.ConnectionNote = "Display uses TLS, a Unix socket or has no listener; use its existing client configuration."
@@ -844,6 +857,7 @@ func mergeVMs(processes, domains []virtualMachine) []virtualMachine {
 				domains[i].RSSBytes = p.RSSBytes
 				domains[i].ticks = p.ticks
 				domains[i].start = p.start
+				domains[i].publicListener = domains[i].publicListener || p.publicListener
 				for _, c := range p.Connections {
 					if c.Kind == "ssh" {
 						domains[i].Connections = append(domains[i].Connections, c)

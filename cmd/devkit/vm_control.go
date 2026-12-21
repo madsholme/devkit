@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -278,11 +279,9 @@ func resolveVMControl(ctx context.Context, target string) (vmTarget, error) {
 	if err != nil {
 		return vmTarget{}, err
 	}
-	cwd, _ := os.Getwd()
-	current, _ := readVMProjects([]string{cwd})
-	local := ""
-	if len(current) > 0 {
-		local = current[0].root
+	local, err := currentVMRecipeRoot()
+	if err != nil {
+		return vmTarget{}, err
 	}
 	t, found := lookupVMTarget(target, local, targets)
 	if !found {
@@ -433,6 +432,9 @@ func controlVM(action, target string) error {
 	}
 	if t.vm.State == "paused" && action != "stop" {
 		return fail("Resume the paused VM with its existing manager first.")
+	}
+	if action == "restart" && !slices.Contains(t.vm.Actions, "restart") {
+		return fail("Restart requires a running VM. Use start for a stopped VM.")
 	}
 	actionCtx, stop := dashboardActionContext(context.Background())
 	defer stop()

@@ -31,6 +31,8 @@ func TestDashboardDocumentRequestBudget(t *testing.T) {
 	for route, path := range map[string]string{"/api/documents": "", "/api/document": "AGENTS.md", "/api/document-image": "logo.svg"} {
 		t.Run(route, func(t *testing.T) {
 			target := route + "?" + url.Values{"worktree": {linked}, "path": {path}}.Encode()
+			// Exercise cancellation on the Docker-only registration path.
+			projectHost(t, t.TempDir())
 			ctx, disconnect := context.WithCancel(t.Context())
 			defer disconnect()
 			stopped := make(chan bool, 1)
@@ -61,6 +63,7 @@ func TestDashboardDocumentRequestBudget(t *testing.T) {
 			swap(t, &hostContainers, func(context.Context) ([]container, error) {
 				return nil, errors.New("docker offline")
 			})
+			projectHost(t, r.temp)
 			res = httptest.NewRecorder()
 			h.ServeHTTP(res, httptest.NewRequest(http.MethodGet, target, nil))
 			if res.Code != http.StatusOK {

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func cleanupRepo(t *testing.T) (*gitRepo, *[]container) {
@@ -161,7 +162,7 @@ func TestProjectCleanupStopRemoveAndPartial(t *testing.T) {
 	sidecar := cleanupContainer(r.common, "a-live", "c", "exited")
 	*rows = append(*rows, sidecar)
 	called := 0
-	swap(t, &quietComposeCleanup, func(path string, args ...string) error {
+	swap(t, &quietComposeCleanup, func(_ context.Context, path string, args ...string) error {
 		called++
 		switch strings.Join(args, " ") {
 		case "stop":
@@ -314,7 +315,7 @@ func TestProjectCleanupSharedPreviewDrift(t *testing.T) {
 			share.Config.Labels["devkit.service"] = "share"
 			delete(share.Config.Labels, "com.docker.compose.project")
 			*rows = append(*rows, share)
-			swap(t, &gcSilentUnshare, func(id string) error {
+			swap(t, &quietUnshare, func(_ context.Context, id string) error {
 				*rows = (*rows)[:1]
 				delete(object(web, "environment"), "DEVKIT_PUBLIC_URL")
 				switch drift {
@@ -326,7 +327,7 @@ func TestProjectCleanupSharedPreviewDrift(t *testing.T) {
 				return writeCompose(path, model)
 			})
 			called := false
-			swap(t, &quietComposeCleanup, func(string, ...string) error {
+			swap(t, &quietComposeCleanup, func(context.Context, string, ...string) error {
 				called = true
 				(*rows)[0].State.Running = false
 				(*rows)[0].State.Status = "exited"
@@ -342,5 +343,140 @@ func TestProjectCleanupSharedPreviewDrift(t *testing.T) {
 				t.Fatal("unexpected compose invocation", called)
 			}
 		})
+	}
+}
+
+func TestProjectCleanupFinalPreflight(t *testing.T) {
+	for _, tc := range []struct{ action, change string }{
+		{"stop", "replacement"}, {"remove", "replacement"},
+		{"stop", "auto-remove"}, {"remove", "auto-remove"},
+		{"remove", "model"}, {"stop", "cancel"}, {"remove", "cancel"},
+	} {
+		t.Run(tc.action+"/"+tc.change, func(t *testing.T) {
+			r, rows := cleanupRepo(t)
+			path := addCleanupPreview(t, r, rows, "demo-main", "main", "a", "running")
+			p, err := planProjectCleanup(t.Context(), r.root, cleanupChoices{All: true, Previews: tc.action, Secrets: "keep"})
+			if err != nil || p.Confirmation == "" {
+				t.Fatalf("plan: %+v %v", p, err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			scans, calls := 0, 0
+			swap(t, &hostContainers, func(context.Context) ([]container, error) {
+				scans++
+				if scans == 2 {
+					switch tc.change {
+					case "replacement":
+						(*rows)[0].ID = strings.Repeat("b", 64)
+					case "auto-remove":
+						(*rows)[0].HostConfig.AutoRemove = true
+					case "model":
+						model, err := readCompose(path)
+						if err != nil {
+							t.Fatal(err)
+						}
+						object(object(model, "services"), "web")["image"] = "changed"
+						if err := writeCompose(path, model); err != nil {
+							t.Fatal(err)
+						}
+					case "cancel":
+						cancel()
+					}
+				}
+				return *rows, nil
+			})
+			swap(t, &quietComposeCleanup, func(context.Context, string, ...string) error { calls++; *rows = nil; return nil })
+			err = p.execute(ctx, p.Confirmation)
+			if err == nil || scans != 2 || calls != 0 || p.Targets[0].Outcome != "failed" || !isFile(path) {
+				t.Fatalf("scans=%d calls=%d outcome=%v err=%v", scans, calls, p.Targets[0].Outcome, err)
+			}
+		})
+	}
+}
+
+func TestProjectCleanupLegacySources(t *testing.T) {
+	for _, tc := range []string{"consistent", "service conflict", "connector conflict", "late conflict"} {
+		t.Run(tc, func(t *testing.T) {
+			r, rows := cleanupRepo(t)
+			path := addCleanupPreview(t, r, rows, "demo-main", "main", "a", "running")
+			model, err := readCompose(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			delete(object(object(object(model, "services"), "web"), "labels"), "devkit.worktree")
+			if err = writeCompose(path, model); err != nil {
+				t.Fatal(err)
+			}
+			other := cleanupContainer(r.common, "demo-main", "b", "exited")
+			other.Config.Labels["com.docker.compose.service"] = "db"
+			other.Config.Labels["devkit.worktree"] = r.root
+			if tc == "connector conflict" {
+				delete(other.Config.Labels, "com.docker.compose.project")
+				other.Config.Labels["devkit.service"] = "share"
+			}
+			conflict := tc == "connector conflict" || tc == "service conflict"
+			if conflict {
+				other.Config.Labels["devkit.worktree"] += "-other"
+			}
+			*rows = append(*rows, other)
+			p, err := planProjectCleanup(t.Context(), r.root, cleanupChoices{All: true, Previews: "remove", Secrets: "keep"})
+			if err != nil || len(p.Targets) != 1 {
+				t.Fatalf("plan: %+v %v", p, err)
+			}
+			if conflict {
+				if p.Confirmation != "" || p.Targets[0].Outcome != "pending" {
+					t.Fatal("conflicting group approved", p.Targets[0])
+				}
+				return
+			}
+			scans, calls := 0, 0
+			swap(t, &hostContainers, func(context.Context) ([]container, error) {
+				scans++
+				if tc == "late conflict" && scans == 2 {
+					other.Config.Labels["devkit.worktree"] += "-other"
+				}
+				return *rows, nil
+			})
+			swap(t, &quietComposeCleanup, func(context.Context, string, ...string) error { calls++; *rows = nil; return nil })
+			err = p.execute(t.Context(), p.Confirmation)
+			if tc == "consistent" {
+				if err != nil || calls != 1 || isFile(path) {
+					t.Fatalf("consistent group rejected: %v", err)
+				}
+			} else if err == nil || calls != 0 || !isFile(path) {
+				t.Fatal("changed group removed")
+			}
+		})
+	}
+}
+
+func TestProjectCleanupCancelDocker(t *testing.T) {
+	r, rows := cleanupRepo(t)
+	path := addCleanupPreview(t, r, rows, "demo-main", "main", "a", "running")
+	addCleanupPreview(t, r, rows, "other-main", "main", "b", "running")
+	p, err := planProjectCleanup(t.Context(), r.root, cleanupChoices{All: true, Previews: "remove", Secrets: "keep"})
+	if err != nil || p.Confirmation == "" {
+		t.Fatalf("plan: %+v %v", p, err)
+	}
+	fake := t.TempDir()
+	t.Setenv("PATH", fake+":"+os.Getenv("PATH"))
+	if err := os.WriteFile(filepath.Join(fake, "docker"), []byte("#!/bin/sh\ntouch started\n(sleep 0.6; touch late) & wait\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- p.execute(ctx, p.Confirmation) }()
+	for !isFile("started") && ctx.Err() == nil {
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	err = <-done
+	if err == nil || !isFile("started") || !isFile(path) || p.Targets[0].Outcome != "failed" || p.Targets[1].Outcome != "not_attempted" {
+		t.Fatalf("unexpected cancellation outcome: %v %v", p.Targets, err)
+	}
+	time.Sleep(700 * time.Millisecond)
+	if isFile("late") {
+		t.Fatal("Docker child continued after cancellation")
 	}
 }

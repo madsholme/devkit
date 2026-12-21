@@ -9,7 +9,9 @@
   inspect `devkit rebuild PREVIEW` and apply a supported update with `--yes`.
 - Local review: a detached checkout of an exact commit supplies build inputs.
   The web image is resolved to a Docker image ID; no review service may bind-mount
-  host files. The temporary checkout is removed after the build. Test data remains
+  host files. This includes file-backed Compose configs and secrets referenced
+  by any service. Unused declarations are allowed. The temporary checkout is
+  removed after the build. Test data remains
   mutable. Repeating review for the same commit resumes the existing artifact.
 - Team review: explicit deployment through the project's `publish` hook, e.g. to
   Hetzner/Dokploy. The adapter needs destination configuration; see [publishing](publishing.md).
@@ -193,8 +195,11 @@ devkit rebuild PREVIEW --recover --yes --json
 Recovery never rebuilds or reruns hooks. It requires unchanged checkout identity,
 HEAD, Compose/include/env inputs, effective model and owned storage. Ordinary
 resume/share/destroy is blocked while recovery is pending; exact graceful stop
-remains available and records the stopped state. Recovery after a stop stages the
-candidate without restarting it.
+remains available and records the stopped state. Recovery stages the candidate
+without restarting it if the preview was originally stopped or you explicitly
+stopped it during recovery. If startup failed and left only created or exited
+containers, recovery retries startup and verifies health. A running service
+conflicting with a recorded stop blocks recovery pending inspection.
 
 If a build never produced a candidate, or recorded inputs have changed, automatic
 recovery is unavailable. An operator must privately inspect the phase, old/candidate

@@ -82,19 +82,6 @@ func cleanupMembership(ctx context.Context, c secretCheckout) (worktreeEvidence,
 	return inv, nil
 }
 
-// Git registrations can outlive a checkout or point at a replaced folder.
-func verifyCleanupCheckout(ctx context.Context, common, root string) error {
-	actual, err := dashboardGit(ctx, root, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	if err != nil || actual != common {
-		return fail("A checkout no longer matches its Git registration.")
-	}
-	top, err := dashboardGit(ctx, root, "rev-parse", "--show-toplevel")
-	if err != nil || top != root {
-		return fail("A checkout no longer matches its Git registration.")
-	}
-	return nil
-}
-
 func planProjectCleanup(ctx context.Context, root string, choices cleanupChoices) (*projectCleanupPlan, error) {
 	if err := choices.validate(); err != nil {
 		return nil, err
@@ -115,7 +102,7 @@ func planProjectCleanup(ctx context.Context, root string, choices cleanupChoices
 			}
 			return nil, fail("A registered checkout is unavailable. Verify Git worktrees before cleanup.")
 		}
-		if err := verifyCleanupCheckout(ctx, checkout.Common, r.Path); err != nil {
+		if err := verifyRegisteredCheckout(ctx, checkout.Common, r.Path); err != nil {
 			return nil, err
 		}
 		p.roots = append(p.roots, r.Path)
@@ -170,7 +157,7 @@ func (p *projectCleanupPlan) applyTarget(ctx context.Context, i *cleanupItem) er
 		return err
 	}
 	if i.Kind == "vm" || i.Kind == "external" {
-		if err := verifyCleanupCheckout(ctx, p.checkout.Common, i.Source); err != nil {
+		if err := verifyRegisteredCheckout(ctx, p.checkout.Common, i.Source); err != nil {
 			return err
 		}
 	}

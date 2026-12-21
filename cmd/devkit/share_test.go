@@ -214,12 +214,76 @@ func hasLabel(args []string, label string) bool {
 	return false
 }
 
+func multiPortWeb(t *testing.T) container {
+	t.Helper()
+	web := runningWeb("demo-main")
+	cfg := projectConfig{WebPort: 8000, Routes: []route{{Service: "web", Paths: []string{"/metrics"}, Port: 9000}}}
+	env := []string{"DEVKIT_PREVIEW=demo-main", "DEVKIT_HOST=demo-main.dev.test"}
+	labels := web.Config.Labels
+	labels["devkit.url"] = "https://demo-main.dev.test"
+	model, err := decorateCompose(map[string]any{"services": map[string]any{"web": map[string]any{}}}, cfg, "live", env, labels)
+	if err != nil {
+		t.Fatal(err)
+	}
+	web.Config.Labels = savedWebLabels(model)
+	return web
+}
+
+func TestShareRequiresUniquePrimaryRoute(t *testing.T) {
+	const primary = "traefik.http.services.demo-main.loadbalancer.server.port"
+	const router = "traefik.http.routers.demo-main."
+	for _, variant := range []string{"missing port", "invalid port", "wrong router", "missing router", "duplicate web", "duplicate router", "duplicate service", "ambiguous legacy"} {
+		t.Run(variant, func(t *testing.T) {
+			web := multiPortWeb(t)
+			other := labelled(map[string]string{"devkit.preview": "demo-main"})
+			other.ID = "other-id"
+			switch variant {
+			case "missing port":
+				delete(web.Config.Labels, primary)
+			case "invalid port":
+				web.Config.Labels[primary] = "65536"
+			case "wrong router":
+				web.Config.Labels[router+"service"] = "demo-main-web-9000"
+			case "missing router":
+				delete(web.Config.Labels, router+"service")
+			case "duplicate web":
+				other.Config.Labels["devkit.web"] = "true"
+			case "duplicate router":
+				other.Config.Labels[router+"rule"] = "Host(`demo-main.dev.test`)"
+			case "duplicate service":
+				other.Config.Labels[primary] = "8001"
+			case "ambiguous legacy":
+				web = runningWeb("demo-main")
+				web.Config.Labels["traefik.http.services.extra.loadbalancer.server.port"] = "9000"
+			}
+			swap(t, &dockerContainers, withContainers(web, other))
+			if _, service, err := shareTarget("demo-main"); err == nil {
+				t.Fatalf("accepted uncertain share target %q", service)
+			}
+		})
+	}
+}
+
+func TestShareAndInventoryAgreeOnPrimaryPort(t *testing.T) {
+	for _, web := range []container{runningWeb("demo-main"), multiPortWeb(t)} {
+		swap(t, &dockerContainers, withContainers(web))
+		_, target, err := shareTarget("demo-main")
+		if err != nil || target != "http://demo-main-web-1:8000" {
+			t.Fatalf("unexpected share target %q: %v", target, err)
+		}
+		ports := containerPorts(web)
+		if len(ports) != 1 || ports[0].Port != 8000 || !ports[0].Routed {
+			t.Fatalf("unexpected routed ports %v", ports)
+		}
+	}
+}
+
 func TestShareCreatesTunnelDNSAndConnector(t *testing.T) {
 	shareHost(t)
 	cf := newFakeCloudflare(t)
 	var rec recorded
 	stubDocker(t, &rec, nil)
-	swap(t, &dockerContainers, withContainers(runningWeb("demo-main")))
+	swap(t, &dockerContainers, withContainers(multiPortWeb(t)))
 	if err := sharePreview("demo-main", "", 2); err != nil {
 		t.Fatal(err)
 	}

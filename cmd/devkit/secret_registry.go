@@ -61,11 +61,36 @@ func secretID() string {
 	}
 	return hex.EncodeToString(b)
 }
-func loadSecretRegistry() (secretRegistry, error) {
-	b, e := readPrivate(filepath.Join(secretStateDir(), "registry.json"), 16<<20)
-	if errors.Is(e, os.ErrNotExist) {
-		return secretRegistry{Schema: 1, Installation: secretID(), Resources: map[string]*secretResource{}, Keys: map[string]*secretKey{}}, nil
+
+func newSecretRegistry() secretRegistry {
+	return secretRegistry{Schema: 1, Installation: secretID(), Resources: map[string]*secretResource{}, Keys: map[string]*secretKey{}}
+}
+
+func initializeSecretRegistry() error {
+	unlock, err := lockSecretState()
+	if err != nil {
+		return err
 	}
+	defer unlock()
+	if _, err := readSecretRegistry(); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	r := newSecretRegistry()
+	return saveSecretRegistry(&r)
+}
+
+// Keep explicit enrollment available on older hosts that predate registry
+// initialization during provisioning. Background jobs only read existing state.
+func loadSecretRegistry() (secretRegistry, error) {
+	r, err := readSecretRegistry()
+	if errors.Is(err, os.ErrNotExist) {
+		return newSecretRegistry(), nil
+	}
+	return r, err
+}
+
+func readSecretRegistry() (secretRegistry, error) {
+	b, e := readPrivate(filepath.Join(secretStateDir(), "registry.json"), 16<<20)
 	var r secretRegistry
 	if e != nil {
 		return r, e

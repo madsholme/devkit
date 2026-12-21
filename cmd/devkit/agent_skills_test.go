@@ -621,3 +621,114 @@ func TestVMOverlayHelperDistribution(t *testing.T) {
 		}
 	}
 }
+
+func TestVMOverlayPreflight(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "devkit-vms")
+	manifest := filepath.Join(dir, ".devkit-overlay.json")
+	if err := os.MkdirAll(manifest, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := installAgentSkill(dir, "5", []byte("guidance")); err == nil {
+		t.Fatal("accepted a directory at the manifest path")
+	}
+	for _, name := range []string{"SKILL.md", "create-overlay.py"} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Fatalf("published %s before preflight: %v", name, err)
+		}
+	}
+	if err := os.Remove(manifest); err != nil {
+		t.Fatal(err)
+	}
+	if err := installAgentSkill(dir, "5", []byte("guidance")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestVMOverlayInterruptedInstall(t *testing.T) {
+	for _, mode := range []string{"new", "upgrade", "edited", "legacy"} {
+		t.Run(mode, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			dir := filepath.Join(home, ".agents/skills/devkit-vms")
+			helper := filepath.Join(dir, "create-overlay.py")
+			manifest := filepath.Join(dir, ".devkit-overlay.json")
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "legacy" {
+				// Earlier versions published the content before its first manifest.
+				if err := writePrivate(helper, vmOverlayCreator); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if mode == "upgrade" {
+					old := []byte("old managed helper")
+					m, _ := json.Marshal(secretsSkillManifest{"4", skillHash(old)})
+					if err := writePrivate(helper, old); err != nil {
+						t.Fatal(err)
+					}
+					if err := writePrivate(manifest, m); err != nil {
+						t.Fatal(err)
+					}
+				}
+				publish := saveSkillPath
+				writes := 0
+				swap(t, &saveSkillPath, func(path string, before, after []byte) error {
+					if path == helper || path == manifest {
+						writes++
+						if writes == 2 {
+							return os.ErrPermission
+						}
+					}
+					return publish(path, before, after)
+				})
+				if _, err := managedAgentSkillsFor("install", "codex"); err != os.ErrPermission {
+					t.Fatalf("expected interruption, got %v", err)
+				}
+				if mode != "upgrade" {
+					if _, err := os.Lstat(helper); !os.IsNotExist(err) {
+						t.Fatalf("unmanaged helper published: %v", err)
+					}
+				}
+			}
+			if mode == "edited" {
+				if err := writePrivate(helper, []byte("custom")); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := managedAgentSkillsFor("repair", "codex"); err == nil {
+					t.Fatal("repair accepted custom helper")
+				}
+				if b, err := os.ReadFile(helper); err != nil || string(b) != "custom" {
+					t.Fatal("custom helper lost", err)
+				}
+				return
+			}
+			got, err := managedAgentSkillsFor("repair", "codex")
+			if err != nil || got["codex"] != "current" {
+				t.Fatal(got, err)
+			}
+			if b, err := readPrivate(helper, 128<<10); err != nil || string(b) != string(vmOverlayCreator) {
+				t.Fatal("wrong helper after repair", err)
+			}
+		})
+	}
+}
+
+func TestVMOverlayPreservesUnmanagedAndConcurrentEdits(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "devkit-vms")
+	helper := filepath.Join(dir, "create-overlay.py")
+	if err := writePrivate(helper, []byte("custom")); err != nil {
+		t.Fatal(err)
+	}
+	if err := installAgentSkill(dir, "5", []byte("guidance")); err == nil {
+		t.Fatal("adopted unmanaged helper")
+	}
+	for _, before := range [][]byte{nil, []byte("previous")} {
+		if err := saveSkillPath(helper, before, vmOverlayCreator); err == nil {
+			t.Fatal("overwrote a competing writer")
+		}
+	}
+	if b, err := os.ReadFile(helper); err != nil || string(b) != "custom" {
+		t.Fatal("custom helper lost", err)
+	}
+}

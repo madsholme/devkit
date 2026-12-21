@@ -153,33 +153,45 @@ func writePrivate(path string, b []byte) error {
 	return publishPrivate(path, b, os.Rename)
 }
 
-// Use os.Link for create-only delivery, so a concurrent writer always wins.
 func publishPrivate(path string, b []byte, publish func(string, string) error) error {
+	staged, err := stagePrivate(path, b)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(staged)
+	if err := publish(staged, path); err != nil {
+		return err
+	}
+	return syncPrivateDir(filepath.Dir(path))
+}
+
+// stagePrivate writes and syncs a private sibling. The caller must remove it.
+func stagePrivate(path string, b []byte) (string, error) {
 	if e := privateDir(filepath.Dir(path)); e != nil {
-		return e
+		return "", e
 	}
 	if st, e := os.Lstat(path); e == nil && (!st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0) {
-		return fail("Refusing unsafe secret file")
+		return "", fail("Refusing unsafe secret file")
 	}
 	f, e := os.CreateTemp(filepath.Dir(path), ".secret-")
 	if e != nil {
-		return e
+		return "", e
 	}
-	defer os.Remove(f.Name())
 	if _, e = f.Write(b); e == nil {
 		e = f.Sync()
 	}
-	ce := f.Close()
+	if ce := f.Close(); e == nil {
+		e = ce
+	}
 	if e != nil {
-		return e
+		_ = os.Remove(f.Name())
+		return "", e
 	}
-	if ce != nil {
-		return ce
-	}
-	if e = publish(f.Name(), path); e != nil {
-		return e
-	}
-	d, e := os.Open(filepath.Dir(path))
+	return f.Name(), nil
+}
+
+func syncPrivateDir(dir string) error {
+	d, e := os.Open(dir)
 	if e != nil {
 		return e
 	}

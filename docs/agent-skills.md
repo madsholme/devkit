@@ -59,7 +59,16 @@ requirements rather than replacing them with generic defaults.
 
 The VM skill also installs [a qcow2 overlay creator](projects.md#new-fedora-overlays-on-amd)
 beside `SKILL.md` for each client. It handles Fedora's incompatible mcelog
-service on AMD hosts. Status and repair check both files and preserve local edits.
+service on AMD hosts. Version 5 pairs `create-overlay.py` with a private
+`.devkit-overlay.json` containing the version and SHA-256 digest. Installation
+checks both files and both manifests before changing the VM skill.
+
+After an interrupted installation, run `devkit agents skills repair` and
+check `devkit agents skills status --json` before using the helper. Repair can
+finish a missing manifest for an exact copy of the bundled helper or the
+original version 4 helper. It preserves unknown scripts and local edits.
+If a directory or symlink blocks the manifest path, inspect and resolve that
+conflict before retrying.
 
 Start new agent sessions after installation to refresh discovery. Installed-file
 checks prove distribution, not that an already-running session has loaded new skills.

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -222,6 +223,9 @@ func preparePreview(mode, ref string) (err error) {
 	root, common, err := repository()
 	if err != nil {
 		return err
+	}
+	if os.Getenv("DEVKIT_BY") == "dashboard" && !knownGitCheckout(root) {
+		return fail("The preview checkout is no longer registered with devkit.")
 	}
 	source := root
 	cfg, err := loadConfig(root)
@@ -462,11 +466,15 @@ func preparePreview(mode, ref string) (err error) {
 var destroyPreview = func(path string) error { return destroyPreviewWith(path, composeRun) }
 
 func destroyPreviewWith(path string, run func(string, ...string) error) error {
+	return (previewCleanup{run: run}).destroy(context.Background(), path)
+}
+
+func (op previewCleanup) destroy(ctx context.Context, path string) error {
 	pending, err := pendingInitialBuild(path)
 	if err != nil {
 		return previewCleanupBlocked{err}
 	}
-	if err := runPreviewCleanup(path, "destroy", run); err != nil {
+	if err := op.execute(ctx, path, "destroy"); err != nil {
 		return err
 	}
 	if pending != nil {
@@ -535,7 +543,7 @@ func lifecycle(action, name string) error {
 	}
 	switch action {
 	case "stop":
-		err = runPreviewCleanup(path, "stop", composeRun)
+		err = (previewCleanup{run: composeRun}).execute(context.Background(), path, "stop")
 		if err == nil {
 			err = recordRecoveryStop(name)
 		}
@@ -689,6 +697,15 @@ func validateComposeStructure(result map[string]any, cfg projectConfig, mode, pr
 			volumes, _ := service["volumes"].([]any)
 			for _, v := range volumes {
 				bind = bind || str(asObject(v), "type") == "bind"
+			}
+			// Compose mounts referenced local config and secret files as binds.
+			// The detached checkout disappears as soon as review finishes.
+			for _, kind := range []string{"configs", "secrets"} {
+				refs, _ := service[kind].([]any)
+				for _, ref := range refs {
+					source := str(asObject(ref), "source")
+					bind = bind || str(object(object(result, kind), source), "file") != ""
+				}
 			}
 			if truthy(service["build"]) || bind {
 				return fail("Review services must use built images and must not bind-mount host files.")

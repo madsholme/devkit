@@ -9,6 +9,12 @@ import (
 	"strings"
 )
 
+const projectDirectoryLimit = 128
+
+func isProjectDirectory(entry os.DirEntry) bool {
+	return entry.IsDir() && !strings.HasPrefix(entry.Name(), ".")
+}
+
 // projectDirectories is deliberately shallow. Symlink children do not implicitly
 // authorize unrelated paths; Git still supplies explicitly linked worktrees.
 func projectDirectories(cfg hostConfig) ([]string, []string) {
@@ -22,11 +28,11 @@ func projectDirectories(cfg hostConfig) ([]string, []string) {
 		return roots, append(warnings, "Projects directory is unavailable; check projects_dir in the host configuration.")
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+		if !isProjectDirectory(entry) {
 			continue
 		}
-		if len(roots) == 128 {
-			warnings = append(warnings, "Project discovery is limited to 128 folders.")
+		if len(roots) == projectDirectoryLimit {
+			warnings = append(warnings, "Project discovery is limited to "+strconv.Itoa(projectDirectoryLimit)+" folders.")
 			break
 		}
 		roots = append(roots, filepath.Join(parent, entry.Name()))

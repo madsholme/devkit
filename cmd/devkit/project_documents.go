@@ -93,7 +93,9 @@ func openDocumentRootWith(ctx context.Context, root string, registered documentC
 			break
 		}
 	}
-	if !known {
+	// A linked document job must retain the Git identity from planning,
+	// even if this path has since become an explicitly registered folder.
+	if !known || (os.Getenv("DEVKIT_BY") == "dashboard" && os.Getenv("DEVKIT_JOB_CHECKOUT") != "") {
 		known = registered(ctx, root)
 	}
 	if err := ctx.Err(); err != nil {
@@ -393,7 +395,11 @@ func planDocumentSaveContext(ctx context.Context, req actionRequest) (plannedAct
 	if err := validateDocumentSave(req.Path, req.Expected, req.Content); err != nil {
 		return plannedAction{}, err
 	}
-	dir, err := openDocumentRootWith(ctx, req.Worktree, knownGitCheckoutContext)
+	var checkoutID string
+	dir, err := openDocumentRootWith(ctx, req.Worktree, func(ctx context.Context, root string) bool {
+		checkoutID = dashboardCheckoutID(ctx, root)
+		return checkoutID != ""
+	})
 	if err != nil {
 		return plannedAction{}, err
 	}
@@ -407,7 +413,7 @@ func planDocumentSaveContext(ctx context.Context, req actionRequest) (plannedAct
 			return plannedAction{}, fail("Document changed on disk. Reload before saving.")
 		}
 	}
-	return plannedAction{args: []string{"docs", "save", req.Path, "--expected", req.Expected, "--file", "-"}, dir: req.Worktree, stdin: req.Content, target: "documents " + req.Worktree, title: "Save " + req.Path}, nil
+	return plannedAction{args: []string{"docs", "save", req.Path, "--expected", req.Expected, "--file", "-"}, dir: req.Worktree, checkoutID: checkoutID, stdin: req.Content, target: "documents " + req.Worktree, title: "Save " + req.Path}, nil
 }
 func documentsCLI(args []string) (int, error) {
 	if len(args) == 0 {

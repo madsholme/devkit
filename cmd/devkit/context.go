@@ -82,7 +82,7 @@ func repositoryPreviewViews(ctx context.Context, r *operationReport, repo, check
 		if err != nil {
 			r.unavailable("previews.saved", "repository", "Cannot inspect saved previews. Verify Git metadata and access to the runs directory.")
 		} else {
-			trees, err = observationTrees(ctx, repo)
+			trees, err = registeredProjectTrees(ctx, repo)
 			if err != nil {
 				r.unavailable("git.worktrees", "repository", "Check Git worktree registrations.")
 			}

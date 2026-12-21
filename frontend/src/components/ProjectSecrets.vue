@@ -5,6 +5,7 @@ import { Button } from '@madsholme/ui/button'
 import { Input } from '@madsholme/ui/input'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@madsholme/ui/dialog'
 import { state } from '../dashboard'
+import { APIError } from '../api'
 import { confirmationPreview, secretRequest, transientSecret, type SecretRecord, type SecretReply, type SecretRequest } from '../secrets'
 const props = withDefaults(defineProps<{ root: string; quickAccess?: boolean; defaultScope?: string; checkouts?: { path: string; branch?: string }[] }>(), { defaultScope: 'project' })
 const emit = defineEmits<{ context: [reply: SecretReply] }>()
@@ -45,9 +46,6 @@ function sourceName(row: SecretRecord) {
   return `Worktree · ${checkout?.branch || branchName.value}`
 }
 const branches = computed(() => resources.value.filter(r => r.kind === 'branch' && r.state === 'active'))
-const existingRecord = computed(() => records.value.find(r => r.name === key.value && !r.deleted))
-watch(existingRecord, row => { if (row) { entryType.value = row.type === 'login' ? 'login' : 'value'; usernameEnv.value = row.username_env || ''; passwordEnv.value = row.password_env || ''; mapEnvironment.value = Boolean(row.username_env) } })
-const ownedVersion = computed(() => records.value.find(r => r.name === key.value && !r.inherited)?.version || 0)
 function owner(ctx?: SecretReply['context']) {
   return scope.value === 'project' ? ctx?.project : scope.value === 'branch' ? ctx?.branch : ctx?.worktree
 }
@@ -59,7 +57,12 @@ const resource = computed(() => owner(context.value))
 const ownerLabel = computed(() => scope.value === 'worktree' ? checkoutRoot.value :
   resources.value.find(r => r.id === resource.value)?.name || resource.value)
 const owned = (row: SecretRecord) => !row.inherited && row.scope === scope.value && !!resource.value && row.resource === resource.value
+const ownedRecord = computed(() => records.value.find(r => r.name === key.value && !r.deleted && owned(r)))
+const existingRecord = computed(() => ownedRecord.value ||
+  records.value.find(r => r.name === key.value && r.inherited && r.effective && !r.deleted))
+watch(existingRecord, row => { if (row) { entryType.value = row.type === 'login' ? 'login' : 'value'; usernameEnv.value = row.username_env || ''; passwordEnv.value = row.password_env || ''; mapEnvironment.value = Boolean(row.username_env) } })
 const ownerChanged = 'The secret owner changed. Check the scope and select the key again.'
+const ownerConflict = (error: unknown) => error instanceof APIError && error.status === 409
 function closeHistory() { historyGeneration++; historyName.value = ''; history.value = undefined; historyError.value = ''; historyLoading.value = false }
 function reset() { generation++; context.value = undefined; message.value = ''; closeHistory(); clearValue(); password.value = ''; username.value = ''; pending.value = undefined; history.value = undefined; records.value = [] }
 async function load(success = '', warning = '') {
@@ -85,7 +88,7 @@ async function load(success = '', warning = '') {
 }
 async function action(request: SecretRequest) {
   const keyChange = request.operation === 'delete' || request.operation === 'restore'
-  if (keyChange && (!resource.value || request.resource !== resource.value)) return load('', ownerChanged)
+  if (request.key && (!resource.value || request.resource !== resource.value)) return load('', ownerChanged)
   busy.value = true; error.value = ''; message.value = ''; clearValue(); const current = generation
   try {
     const reply = await secretRequest({ ...base(), ...request })
@@ -103,6 +106,7 @@ async function action(request: SecretRequest) {
     await load(reply.message || 'Saved')
   } catch (e) {
     if (current !== generation) return
+    if (ownerConflict(e)) return load('', ownerChanged)
     const reason = e instanceof Error ? e.message : String(e)
     if (keyChange) return load('', reason + ' Check the scope and select the key again.')
     error.value = reason
@@ -112,38 +116,58 @@ async function action(request: SecretRequest) {
 async function save(generate: boolean) {
   const value = password.value, loginUsername = username.value
   password.value = ''; username.value = ''
-  await action({ operation: generate ? 'generate' : 'set', key: key.value, type: entryType.value,
+  await action({ operation: generate ? 'generate' : 'set', key: key.value, type: entryType.value, resource: resource.value,
     ...(entryType.value === 'login' ? { username: loginUsername, password: generate ? undefined : value,
       username_env: mapEnvironment.value ? usernameEnv.value : undefined, password_env: mapEnvironment.value ? passwordEnv.value : undefined, clear_env: !mapEnvironment.value }
-      : { value: generate ? undefined : value }), length: 32, expected: ownedVersion.value })
+      : { value: generate ? undefined : value }), length: 32, expected: ownedRecord.value?.version || 0 })
+}
+async function readRow(row: SecretRecord, field?: string) {
+  const reply = await secretRequest({
+    ...base(), resource: row.resource, key: row.name,
+    ...(field ? { operation: 'get', field, reveal: true } : { operation: 'history' }),
+  })
+  const source = reply.records?.find(r => r.name === row.name && r.effective && !r.deleted)
+  if (!sameOwner(context.value, reply.context) || source?.resource !== row.resource)
+    throw new APIError(ownerChanged, 409)
+  return reply
 }
 async function show(row: SecretRecord, field = 'value') {
   if (revealed.value && revealedRow.value === rowID(row) && revealedField.value === field) { clearValue(); return }
   clearValue(); error.value = ''; revealedRow.value = rowID(row); revealedField.value = field
   const current = interaction
-  try { await reveal(async () => (await secretRequest({ operation: 'get', ...base(), key: row.name, field, reveal: true })).value || '') }
-  catch (e) { if (current === interaction) error.value = String(e instanceof Error ? e.message : e) }
+  try { await reveal(async () => (await readRow(row, field)).value || '') }
+  catch (e) {
+    if (current !== interaction) return
+    if (ownerConflict(e)) return load('', ownerChanged)
+    error.value = String(e instanceof Error ? e.message : e)
+  }
 }
 async function copyValue(row: SecretRecord, field = 'value') {
   clearValue(); error.value = ''; message.value = ''
   const current = interaction
   try {
-    const reply = await secretRequest({ operation: 'get', ...base(), key: row.name, field, reveal: true })
+    const reply = await readRow(row, field)
     if (current !== interaction || !state.session.signed_in) return
     await navigator.clipboard.writeText(reply.value || '')
     if (current !== interaction) return
     copiedRow.value = fieldID(row, field); message.value = `${row.type === 'login' ? `${field === 'username' ? 'Username' : 'Password'} for ` : ''}${row.name} copied. Your clipboard may retain the value.`
     copiedTimer = setTimeout(() => { copiedRow.value = ''; copiedTimer = undefined }, 2000)
-  } catch { if (current === interaction) error.value = 'Could not copy this value. Check clipboard permission and try again.' }
+  } catch (e) {
+    if (current !== interaction) return
+    if (ownerConflict(e)) return load('', ownerChanged)
+    error.value = 'Could not copy this value. Check clipboard permission and try again.'
+  }
 }
 async function showHistory(row: SecretRecord) {
   clearValue(); closeHistory(); historyName.value = row.name; historyLoading.value = true
   const current = historyGeneration
   try {
-    const response = await secretRequest({ operation: 'history', ...base(), key: row.name })
+    const response = await readRow(row)
     if (current === historyGeneration) history.value = response.history
   } catch (e) {
-    if (current === historyGeneration) historyError.value = String(e instanceof Error ? e.message : e)
+    if (current !== historyGeneration) return
+    if (ownerConflict(e)) return load('', ownerChanged)
+    historyError.value = String(e instanceof Error ? e.message : e)
   } finally { if (current === historyGeneration) historyLoading.value = false }
 }
 watch(() => props.root, root => { checkoutRoot.value = root })
@@ -182,7 +206,7 @@ onDeactivated(reset); onBeforeUnmount(reset)
         <label>Name <Input v-model="key" aria-label="Name" autocomplete="off" :placeholder="entryType === 'login' ? 'dev-admin' : 'DATABASE_PASSWORD'" required /></label>
         <label v-if="entryType === 'login'">Username <Input v-model="username" aria-label="Username" autocomplete="off" required /></label>
         <label>{{ entryType === 'login' ? 'Password' : 'Value' }} <Input v-model="password" :aria-label="entryType === 'login' ? 'Password' : 'Value'" type="password" autocomplete="new-password" placeholder="Enter a value or generate one" /></label>
-        <Button type="submit" :disabled="busy || !key || !password || (entryType === 'login' && !username)">Save in {{ scope }}</Button><Button type="button" variant="outline" :disabled="busy || !key || (entryType === 'login' && (!username || (mapEnvironment && (!usernameEnv || !passwordEnv))))" @click="save(true)">Generate password</Button>
+        <Button type="submit" :disabled="busy || !resource || !key || !password || (entryType === 'login' && !username)">Save in {{ scope }}</Button><Button type="button" variant="outline" :disabled="busy || !resource || !key || (entryType === 'login' && (!username || (mapEnvironment && (!usernameEnv || !passwordEnv))))" @click="save(true)">Generate password</Button>
         <div v-if="entryType === 'login'" class="login-mapping">
           <label class="mapping-toggle"><input v-model="mapEnvironment" type="checkbox" /> Map fields to environment variables</label>
           <div v-if="mapEnvironment" class="controls"><label>Username variable <Input v-model="usernameEnv" aria-label="Username variable" placeholder="APP_USERNAME" required /></label><label>Password variable <Input v-model="passwordEnv" aria-label="Password variable" placeholder="APP_PASSWORD" required /></label></div>
@@ -204,7 +228,7 @@ onDeactivated(reset); onBeforeUnmount(reset)
         </div></td><td>{{ sourceName(row) }}<small>{{ row.inherited ? 'inherited' : 'owned' }}</small> <small>{{ row.deleted ? 'deleted' : row.effective ? 'effective' : 'overridden' }}</small></td><td class="secret-updated">{{ new Date(row.updated).toLocaleString() }}</td><td><div class="controls row-actions">
           <template v-if="row.type !== 'login'"><Button variant="outline" :disabled="busy || row.deleted || !row.effective" @click="show(row)">{{ revealed && revealedRow === rowID(row) ? 'Hide' : 'Reveal' }}</Button><Button variant="outline" size="icon" :aria-label="copyLabel(row)" :title="copiedRow === fieldID(row) ? 'Copied' : copyLabel(row)" :disabled="busy || row.deleted || !row.effective" @click="copyValue(row)"><Check v-if="copiedRow === fieldID(row)" aria-hidden="true" /><Copy v-else aria-hidden="true" /></Button></template>
           <Button v-if="!quickAccess" variant="outline" :disabled="busy || row.deleted || !row.effective" @click="showHistory(row)">History</Button>
-          <Button v-if="!quickAccess" variant="outline" :disabled="busy || row.inherited || row.deleted" @click="action({ operation: 'rotate', key: row.name, expected: row.version })">{{ row.type === 'login' ? 'Rotate password' : 'Rotate' }}</Button>
+          <Button v-if="!quickAccess" variant="outline" :disabled="busy || !owned(row) || row.deleted" @click="action({ operation: 'rotate', key: row.name, expected: row.version, resource: row.resource })">{{ row.type === 'login' ? 'Rotate password' : 'Rotate' }}</Button>
           <Button v-if="!quickAccess" variant="outline" :disabled="busy || !owned(row)" @click="action({ operation: row.deleted ? 'restore' : 'delete', key: row.name, resource: row.resource })">{{ row.deleted ? 'Restore' : 'Delete' }}</Button>
         </div></td></tr>
         <tr v-if="!visibleRecords.length"><td colspan="4" class="empty-state">{{ busy ? 'Loading secrets…' : error ? 'Secrets could not be loaded. Try Refresh.' : 'No secrets in this context yet.' }}</td></tr>

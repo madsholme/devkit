@@ -366,11 +366,9 @@ func cleanupVMs(name, project string, purge, yes bool) error {
 	if err != nil {
 		return err
 	}
-	cwd, _ := os.Getwd()
-	current, _ := readVMProjects([]string{cwd})
-	local := ""
-	if len(current) > 0 {
-		local = current[0].root
+	local, err := currentVMRecipeRoot()
+	if err != nil {
+		return err
 	}
 	var selected []vmCleanupTarget
 	for _, t := range targets {

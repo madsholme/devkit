@@ -90,21 +90,35 @@ func shareTarget(preview string) (container, string, error) {
 	if err != nil {
 		return container{}, "", err
 	}
-	for _, c := range containers {
-		if !isWeb(c.Config.Labels) {
-			continue
-		}
-		if !c.State.Running {
-			return c, "", fail("Preview %s is not running; start it first.", preview)
-		}
-		for _, p := range containerPorts(c) {
-			if p.Routed {
-				return c, fmt.Sprintf("http://%s:%d", strings.TrimPrefix(c.Name, "/"), p.Port), nil
+	target := observedPreviewTarget{ID: preview, Containers: containers}
+	web, err := selectObservedService(target, "")
+	if err != nil {
+		return container{}, "", fail("Preview %s needs exactly one web container (see devkit ls).", preview)
+	}
+	if !web.State.Running || web.Name == "" {
+		return web, "", fail("Preview %s is not running; start it first.", preview)
+	}
+	labels := web.Config.Labels
+	target.URL = labels["devkit.url"]
+	var port int
+	if _, modern := labels["devkit.web"]; !modern && labels["traefik.http.routers."+preview+".service"] == "" {
+		// Pre-route previews have one Traefik-enabled container and one
+		// preview-named port. Never guess from a partial or competing route.
+		for key := range labels {
+			if strings.HasPrefix(key, "traefik.http.routers.") || (isPortLabel(key) && key != primaryPortLabel(preview)) {
+				return web, "", fail("Cannot verify the legacy web route for %s.", preview)
 			}
 		}
-		return c, "", fail("Preview %s has no routed web port.", preview)
+		port, err = primaryPreviewPort(target, web)
+	} else {
+		var endpoint previewEndpoint
+		endpoint, err = checkedPreviewEndpoint(target, web)
+		port = endpoint.BackendPort
 	}
-	return container{}, "", fail("No preview %s on this host (see devkit ls).", preview)
+	if err != nil {
+		return web, "", err
+	}
+	return web, fmt.Sprintf("http://%s:%d", strings.TrimPrefix(web.Name, "/"), port), nil
 }
 
 // setLANShareRoute lets split DNS clients use the share name covered by the

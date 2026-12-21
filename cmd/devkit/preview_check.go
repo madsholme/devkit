@@ -82,8 +82,9 @@ func privatePreviewListeners(ctx context.Context) ([]netip.Addr, error) {
 }
 
 type previewEndpoint struct {
-	Host string
-	IPs  []netip.Addr
+	Host        string
+	IPs         []netip.Addr
+	BackendPort int
 }
 type endpointAttempt struct {
 	IP         string  `json:"ip"`
@@ -192,20 +193,31 @@ func checkedPreviewEndpoint(target observedPreviewTarget, web container) (previe
 	}
 	l := web.Config.Labels
 	p := "traefik.http.routers." + target.ID + "."
-	for _, c := range target.Containers {
-		if c.ID != web.ID && c.Config.Labels[p+"rule"] != "" {
-			return previewEndpoint{}, fail("Primary router is claimed by multiple services.")
-		}
-	}
 	if l["devkit.url"] != target.URL || l["traefik.enable"] != "true" || l["traefik.docker.network"] != "devkit-proxy" || l[p+"rule"] != fmt.Sprintf("Host(`%s`)", host) || l[p+"tls"] != "true" || l[p+"service"] != target.ID {
 		return previewEndpoint{}, fail("Observed primary router does not match the selected preview.")
 	}
-	port, err := strconv.Atoi(l["traefik.http.services."+target.ID+".loadbalancer.server.port"])
-	if err != nil || port < 1 || port > 65535 {
-		return previewEndpoint{}, fail("Observed backend port is unavailable.")
+	port, err := primaryPreviewPort(target, web)
+	if err != nil {
+		return previewEndpoint{}, err
 	}
 	// Additional routers are intentionally outside the checked primary route.
-	return previewEndpoint{Host: host}, nil
+	return previewEndpoint{Host: host, BackendPort: port}, nil
+}
+
+func primaryPreviewPort(target observedPreviewTarget, web container) (int, error) {
+	router := "traefik.http.routers." + target.ID + "."
+	key := primaryPortLabel(target.ID)
+	for _, c := range target.Containers {
+		l := c.Config.Labels
+		if c.ID != web.ID && (l[router+"rule"] != "" || l[router+"service"] != "" || l[key] != "") {
+			return 0, fail("Primary router or backend is claimed by multiple services.")
+		}
+	}
+	port, err := strconv.Atoi(web.Config.Labels[key])
+	if err != nil || port < 1 || port > 65535 {
+		return 0, fail("Observed backend port is unavailable.")
+	}
+	return port, nil
 }
 func checkPreview(ctx context.Context, target observedPreviewTarget) operationReport {
 	if _, ok := ctx.Deadline(); !ok {

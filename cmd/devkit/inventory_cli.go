@@ -12,13 +12,6 @@ import (
 func observationGit(ctx context.Context, root string, args ...string) (string, error) {
 	return observationCommand(ctx, append([]string{"git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", root}, args...)...)
 }
-func observationTrees(ctx context.Context, root string) ([]worktree, error) {
-	out, err := observationGit(ctx, root, "worktree", "list", "--porcelain")
-	if err != nil {
-		return nil, err
-	}
-	return parseWorktrees(out), nil
-}
 func reportCLI(command string, args []string, budget time.Duration, collect func(context.Context) operationReport) (int, error) {
 	p, v, err := splitArgs(args, nil, map[string]bool{"--json": true})
 	if err != nil || len(p) > 0 {
@@ -68,7 +61,7 @@ func observeContainerRows(ctx context.Context, r *operationReport) ([]container,
 		r.unavailable("containers.inventory", "docker", "Docker inventory is unavailable.")
 		return nil, data
 	}
-	owners, err := existingContainerProjectsWith(rows, func(root string) ([]worktree, error) { return observationTrees(ctx, root) })
+	owners, err := existingContainerProjectsWith(rows, func(root string) ([]worktree, error) { return registeredProjectTrees(ctx, root) })
 	if err != nil {
 		owners = nil
 		r.unavailable("containers.registration", "projects", "Container registration evidence is incomplete or conflicting.")
@@ -125,7 +118,7 @@ func projectsReport(ctx context.Context) operationReport {
 		}
 	}
 	for _, common := range sortedKeys(repos) {
-		trees, err := observationTrees(ctx, common)
+		trees, err := registeredProjectTrees(ctx, common)
 		if err != nil {
 			r.unavailable("projects.worktrees", common, "Git worktree discovery is unavailable.")
 			continue
@@ -137,7 +130,7 @@ func projectsReport(ctx context.Context) operationReport {
 	}
 	profile := projectReadProfile{
 		git:      func(root string, args ...string) (string, error) { return observationGit(ctx, root, args...) },
-		trees:    func(root string) ([]worktree, error) { return observationTrees(ctx, root) },
+		trees:    func(root string) ([]worktree, error) { return registeredProjectTrees(ctx, root) },
 		checkout: checkoutProject,
 		problem: func(code, target string) {
 			r.unavailable(code, target, "Project identity or directory evidence is unavailable.")

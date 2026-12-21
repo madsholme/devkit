@@ -44,12 +44,13 @@ type actionRequest struct {
 
 // plannedAction is a checked request: the devkit arguments, where to run them and what they lock.
 type plannedAction struct {
-	timeout time.Duration
-	stdin   string
-	args    []string
-	dir     string
-	target  string
-	title   string
+	checkoutID string
+	timeout    time.Duration
+	stdin      string
+	args       []string
+	dir        string
+	target     string
+	title      string
 }
 
 // knownRepos maps repositories from previews, project roots and harness worktrees to their checkouts.
@@ -155,7 +156,7 @@ func planActionContext(ctx context.Context, req actionRequest) (plannedAction, e
 		if verb == "unshare" {
 			verb = "stop sharing"
 		}
-		p := plannedAction{args: []string{req.Action, req.Preview}, dir: dir, target: "preview " + req.Preview,
+		p := plannedAction{args: []string{req.Action, req.Preview}, dir: dir, checkoutID: digest(labels["devkit.repository"], dir), target: "preview " + req.Preview,
 			title: verb + " " + req.Preview}
 		switch req.Action {
 		case "start":
@@ -181,12 +182,12 @@ func planActionContext(ctx context.Context, req actionRequest) (plannedAction, e
 		}
 		return p, nil
 	case "up", "live", "review":
-		for _, trees := range repos {
+		for common, trees := range repos {
 			if _, ok := branchOf(trees, req.Worktree); ok && req.Worktree != "" {
 				if req.Action == "up" && !checkoutProject(worktree{Path: req.Worktree}, nil).Docker {
 					return plannedAction{}, fail("This checkout needs a valid live Compose recipe before launching containers.")
 				}
-				p := plannedAction{args: []string{req.Action}, dir: req.Worktree, target: "worktree " + req.Worktree,
+				p := plannedAction{args: []string{req.Action}, dir: req.Worktree, checkoutID: digest(common, req.Worktree), target: "worktree " + req.Worktree,
 					title: req.Action + " " + filepath.Base(req.Worktree)}
 				p.allowHealthWait(containers, "")
 				if req.Action == "review" {
@@ -205,7 +206,7 @@ func planActionContext(ctx context.Context, req actionRequest) (plannedAction, e
 		if req.Confirm != "remove" {
 			return plannedAction{}, fail("Confirm removing the previews of removed worktrees.")
 		}
-		return plannedAction{args: []string{"gc", "--yes"}, dir: dir, target: "repo " + req.Repo,
+		return plannedAction{args: []string{"gc", "--yes"}, dir: dir, checkoutID: digest(req.Repo, dir), target: "repo " + req.Repo,
 			title: "clean up " + filepath.Base(filepath.Dir(req.Repo))}, nil
 	}
 	return plannedAction{}, fail("Unknown action %q.", req.Action)
@@ -245,6 +246,12 @@ func dashboardActionContext(parent context.Context) (context.Context, context.Ca
 	return context.WithCancel(parent)
 }
 
+// Only jobs planned against a Git checkout carry a pinned repository and path.
+func matchesDashboardCheckout(id string) bool {
+	expected := os.Getenv("DEVKIT_JOB_CHECKOUT")
+	return os.Getenv("DEVKIT_BY") != "dashboard" || expected == "" || id == expected
+}
+
 // runAction is how a job executes; tests replace it.
 var runAction = func(p plannedAction, out *job) error {
 	self, err := os.Executable()
@@ -256,7 +263,7 @@ var runAction = func(p plannedAction, out *job) error {
 	cmd := exec.CommandContext(ctx, self, p.args...)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = p.dir, out, out
 	cmd.Stdin = strings.NewReader(p.stdin)
-	cmd.Env = withEnv(os.Environ(), map[string]string{"DEVKIT_BY": "dashboard"})
+	cmd.Env = withEnv(os.Environ(), map[string]string{"DEVKIT_BY": "dashboard", "DEVKIT_JOB_CHECKOUT": p.checkoutID})
 	return runJobCommand(ctx, cmd)
 }
 

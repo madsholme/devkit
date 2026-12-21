@@ -134,8 +134,12 @@ func createProjectGitHub(ctx context.Context, opts createProjectOptions, token, 
 }
 
 // The token is ephemeral process configuration, never an argument or a persisted Git setting.
-func projectGitHubPushCommand(ctx context.Context, dir, remote, token string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "-c", "credential.helper=", "-c", "http.followRedirects=false", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "push", "--porcelain", "--set-upstream", "origin", "main:refs/heads/main")
+func projectGitHubPushCommand(ctx context.Context, dir, remote, token, initial string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "git",
+		"-c", "core.hooksPath=/dev/null", "-c", "credential.helper=", "-c", "http.followRedirects=false",
+		"-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
+		"-c", "remote.origin.mirror=false", "-c", "push.followTags=false",
+		"push", "--porcelain", "origin", initial+":refs/heads/main")
 	cmd.Dir = dir
 	cmd.Env = append(creationGitEnv(false), "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http."+remote+".extraHeader", "GIT_CONFIG_VALUE_0=Authorization: Basic "+base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token)))
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -144,7 +148,7 @@ func projectGitHubPushCommand(ctx context.Context, dir, remote, token string) *e
 	return cmd
 }
 
-var projectGitHubPush = func(ctx context.Context, dir, remote, token string) error {
+var projectGitHubPush = func(ctx context.Context, dir, remote, token, initial string) error {
 	// Discard external output: remote errors and Git tracing must not enter job logs.
-	return projectGitHubPushCommand(ctx, dir, remote, token).Run()
+	return projectGitHubPushCommand(ctx, dir, remote, token, initial).Run()
 }

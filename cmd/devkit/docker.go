@@ -137,14 +137,26 @@ type port struct {
 	Routed   bool   `json:"routed"`
 }
 
+func primaryPortLabel(preview string) string {
+	return "traefik.http.services." + preview + ".loadbalancer.server.port"
+}
+
+func isPortLabel(key string) bool {
+	return strings.HasPrefix(key, "traefik.http.services.") && strings.HasSuffix(key, ".loadbalancer.server.port")
+}
+
 // containerPorts lists container-internal ports, marking the one Traefik routes the preview URL to.
 // Ports are container-internal; explicit media mappings are recorded in devkit.media.* labels.
 func containerPorts(c container) []port {
 	routed := ""
-	for _, key := range sortedKeys(c.Config.Labels) {
-		if strings.HasPrefix(key, "traefik.http.services.") && strings.HasSuffix(key, ".loadbalancer.server.port") {
-			routed = c.Config.Labels[key]
-			break
+	if id := c.Config.Labels["devkit.preview"]; id != "" && isWeb(c.Config.Labels) {
+		routed = c.Config.Labels[primaryPortLabel(id)]
+	} else {
+		for _, key := range sortedKeys(c.Config.Labels) {
+			if isPortLabel(key) {
+				routed = c.Config.Labels[key]
+				break
+			}
 		}
 	}
 	protocols := map[string]string{}

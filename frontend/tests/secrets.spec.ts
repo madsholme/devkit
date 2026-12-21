@@ -9,8 +9,12 @@ test('save metadata, reveal explicitly and clear when leaving the secret context
     const q = route.request().postDataJSON()
     const result: Record<string, unknown> = { context: { project: 'project1', branch: 'branch1', worktree: 'tree1', root: q.root }, resources: [{ id: 'branch1', kind: 'branch', name: 'main', state: 'active' }], counts: { project1: saved ? 1 : 0 }, records: [] }
     if (q.operation === 'generate') saved = true
-    if (q.operation === 'list' && saved) result.records = [{ name: 'PASSWORD', resource: 'project1', scope: 'project', inherited: false, effective: true, version: 1, updated: '2026-11-08T00:00:00Z', deleted: false }]
-    if (q.operation === 'get' && q.reveal) { reveals++; result.value = 'synthetic-secret-value' }
+    if (['list', 'get'].includes(q.operation) && saved) result.records = [{ name: 'PASSWORD', resource: 'project1', scope: 'project', inherited: q.scope !== 'project', effective: true, version: 1, updated: '2026-11-08T00:00:00Z', deleted: false }]
+    if (q.operation === 'get' && q.reveal) {
+      expect(q.resource).toBe('project1')
+      reveals++
+      result.value = 'synthetic-secret-value'
+    }
     await route.fulfill({ json: result })
   })
   const project = '/#/projects/' + encodeURIComponent('/home/demo/Work/atlas')
@@ -306,15 +310,21 @@ test('failed owner checks leave branch selection available and retirement disabl
   await panel.getByLabel('Scope', { exact: true }).selectOption('branch')
   const branch = panel.getByLabel('Branch', { exact: true })
   const retire = panel.getByRole('button', { name: 'Preview retiring this secret scope' })
+  const generate = panel.getByRole('button', { name: 'Generate password' })
+  await panel.getByLabel('Name', { exact: true }).fill('NEW')
   await expect(retire).toBeEnabled()
+  await expect(generate).toBeEnabled()
   for (const value of ['broken', 'unlisted', 'moved']) {
     await branch.selectOption(value)
     await expect(panel.getByRole('alert')).toBeVisible()
     await expect(retire).toBeDisabled()
+    await expect(generate).toBeDisabled()
     await branch.selectOption('main')
     await expect(retire).toBeEnabled()
+    await expect(generate).toBeEnabled()
   }
   await expect(panel.getByRole('button', { name: 'Delete' })).toBeDisabled()
+  await expect(panel.getByRole('button', { name: 'Rotate' })).toBeDisabled()
 })
 
 test('settings offers restore only on the retirement owner', async ({ page, context, baseURL }) => {
@@ -327,3 +337,48 @@ test('settings offers restore only on the retirement owner', async ({ page, cont
   await expect(child.getByRole('button', { name: 'Preview restore' })).toHaveCount(0)
   await expect(rows.filter({ hasText: 'branch · removed' }).getByRole('button')).toHaveCount(0)
 })
+
+for (const [label, operation] of [
+  ['Rotate', 'rotate'], ['Generate password', 'generate'], ['Save in branch', 'set'],
+  ['Reveal', 'get'], ['Copy value: TOKEN', 'get'], ['History', 'history'],
+] as const) {
+  test(`${label} checks the displayed owner after Git switches branches`, async ({ page, context, baseURL }) => {
+    await context.addCookies([{ name: 'fixture', value: 'signed', url: baseURL! }])
+    const resources = [
+      { id: 'b1', kind: 'branch', name: 'main', state: 'active' },
+      { id: 'b2', kind: 'branch', name: 'release', state: 'active' },
+    ]
+    let current = 'b1'
+    const submitted: string[] = []
+    await page.route('**/api/secrets', async route => {
+      const q = route.request().postDataJSON()
+      const branch = q.branch || current
+      if (q.operation === operation) {
+        submitted.push(q.resource)
+        if (q.resource !== branch)
+          return route.fulfill({ status: 409, json: { error: 'The secret owner changed.' } })
+      }
+      const row = { name: 'TOKEN', resource: branch, scope: 'branch', effective: true, inherited: false, deleted: false, version: 1, updated: '2026-11-09T00:00:00Z' }
+      await route.fulfill({ json: {
+        context: { project: 'p', branch, root: q.root }, resources,
+        records: q.scope === 'branch' ? [row] : [],
+      } })
+    })
+    await page.goto('/#/projects/' + encodeURIComponent('/home/demo/Work/atlas') + '/secrets')
+    const panel = page.getByRole('region', { name: 'Project secrets' })
+    await panel.getByLabel('Scope', { exact: true }).selectOption('branch')
+    await expect(panel.getByRole('cell', { name: 'TOKEN', exact: true })).toBeVisible()
+    current = 'b2'
+    if (operation === 'generate' || operation === 'set') {
+      await panel.getByLabel('Name', { exact: true }).fill('TOKEN')
+      if (operation === 'set') await panel.getByLabel('Value', { exact: true }).fill('synthetic-input')
+    }
+    await panel.getByRole('button', { name: label, exact: true }).click()
+    await expect.poll(() => submitted.length).toBe(1)
+    expect(submitted).toEqual(['b1'])
+    await expect(panel.getByRole('alert')).toContainText('owner changed')
+    await expect(panel.getByLabel('Selected secret context')).toContainText('release')
+    await expect(panel.locator('output')).toHaveCount(0)
+    expect(submitted).toHaveLength(1)
+  })
+}

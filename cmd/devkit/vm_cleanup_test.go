@@ -399,6 +399,48 @@ func TestVMCleanupNameScopeAndUnmappedGuest(t *testing.T) {
 	}
 }
 
+func TestVMEmptyRecipeKeepsLocalScope(t *testing.T) {
+	remote := cleanupFixture(t, `{"name":"worker","control":{"start":"launch","stop":"shutdown","purge":"purge"}},{"uuid":"aaaaaaaa-1111-1111-1111-111111111111","control":{"start":"launch","stop":"shutdown","purge":"purge"}}`)
+	local := t.TempDir()
+	if err := os.WriteFile(filepath.Join(local, "devbox.json"), []byte(`{"project":"local","vms":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(local, "nested")
+	if err := os.Mkdir(sub, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(sub)
+	swap(t, &vmControlRun, func(context.Context, []string, runOpts) error {
+		t.Fatal("cross-project adapter ran")
+		return nil
+	})
+	for _, name := range []string{"worker", "AAAAAAAA-1111-1111-1111-111111111111"} {
+		if _, err := dispatch([]string{"start", "--vm", name}); err == nil {
+			t.Fatal("cross-project start allowed", name)
+		}
+		if _, err := cleanupCall(t, "--vm", name, "--purge", "--yes"); err == nil {
+			t.Fatal("cross-project cleanup allowed", name)
+		}
+	}
+	if len(cleanupEntries(t, remote)) != 2 {
+		t.Fatal("remote registrations changed")
+	}
+	id := "vm-" + digest(remote, "name:worker")
+	if _, err := resolveVMControl(t.Context(), id); err != nil {
+		t.Fatal("explicit control ID should work anywhere", err)
+	}
+	if _, err := cleanupCall(t, "--vm", id); err != nil {
+		t.Fatal("explicit control ID should work anywhere", err)
+	}
+	t.Chdir(t.TempDir())
+	if _, err := resolveVMControl(t.Context(), "worker"); err != nil {
+		t.Fatal("unique name outside a recipe", err)
+	}
+	if _, err := cleanupCall(t, "--vm", "worker"); err != nil {
+		t.Fatal("unique name outside a recipe", err)
+	}
+}
+
 func TestVMCleanupKeepsLifecycleDefinitionLimit(t *testing.T) {
 	root := cleanupFixture(t, `{"name":"worker","control":{"start":"start","stop":"stop"}}`)
 	other := t.TempDir()

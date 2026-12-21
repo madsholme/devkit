@@ -33,6 +33,16 @@ preview, labelled with it, so the web overview shows it in the preview's group, 
 public with its URL and time left. `devkit shares` lists them. Running `devkit share`
 again extends a verified share at the same hostname.
 
+New shares send the entire public hostname to the primary web port. Additional
+path and subdomain routes stay private. Devkit requires one web container and
+verifies its primary Traefik router and service. Legacy previews without router
+labels need a single unambiguous port labeled with the preview ID.
+
+If you created a share with an older Devkit version and your web container has
+multiple routed ports, end the share with `devkit unshare PREVIEW` and create
+it again after upgrading. Older versions could select a secondary port.
+Extending a share or moving a checkout keeps its existing tunnel destination.
+
 A share ends at expiry, on `devkit unshare`, and before `stop`, `destroy` or `gc`.
 The web service checks expiry every minute. Without it, run `devkit unshare --expired`.
 If the share lock is busy or local connector removal or URL cleanup fails, the

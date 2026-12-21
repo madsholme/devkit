@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -82,6 +83,39 @@ func TestProjectCreateCLICompleteTemplateAndCommit(t *testing.T) {
 		t.Fatal("implementation file copied")
 	}
 }
+func TestProjectCreateStagesOnlyStarterFilesDespiteGlobalIgnores(t *testing.T) {
+	parent := creationHost(t)
+	root := filepath.Join(parent, "exact")
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	if err := os.Mkdir(filepath.Join(xdg, "git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(xdg, "git", "ignore"), []byte("AGENTS.md\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	original := creationGit
+	swap(t, &creationGit, func(ctx context.Context, dir string, identity bool, args ...string) (string, error) {
+		if slices.Contains(args, "add") {
+			if err := os.WriteFile(filepath.Join(root, "unrelated.txt"), []byte("keep local"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return original(ctx, dir, identity, args...)
+	})
+	if err := createProject(createProjectOptions{name: "exact", notes: "Include these instructions."}); err != nil {
+		t.Fatal(err)
+	}
+	tree := strings.Split(createdGit(t, root, "ls-tree", "-r", "--name-only", "HEAD"), "\n")
+	if !slices.Contains(tree, "AGENTS.md") || slices.Contains(tree, "unrelated.txt") {
+		t.Fatalf("unexpected initial tree: %v", tree)
+	}
+	if !strings.Contains(createdGit(t, root, "show", "HEAD:AGENTS.md"), "Include these instructions.") ||
+		createdGit(t, root, "status", "--porcelain") != "?? unrelated.txt" {
+		t.Fatal("instructions or concurrent file lost")
+	}
+}
+
 func TestProjectCreateRefusesExistingAndUnsafeNames(t *testing.T) {
 	root := creationHost(t)
 	os.Mkdir(filepath.Join(root, "empty"), 0755)
@@ -126,6 +160,37 @@ func TestProjectCreateConcurrentAttemptsNeverOverwrite(t *testing.T) {
 		t.Fatal("duplicate commit")
 	}
 }
+
+func TestProjectCreatePreservesDiscoveryCapacity(t *testing.T) {
+	root := creationHost(t)
+	for range 127 {
+		if _, err := os.MkdirTemp(root, "project-"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(root, ".hidden"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	errs := make(chan error, 2)
+	for _, name := range []string{"a", "z"} {
+		go func() { errs <- createProject(createProjectOptions{name: name}) }()
+	}
+	first, second := <-errs, <-errs
+	if (first == nil) == (second == nil) {
+		t.Fatalf("expected one successful reservation: %v, %v", first, second)
+	}
+	if _, err := planProjectCreate(t.Context(), actionRequest{Name: "overflow"}); err == nil {
+		t.Fatal("dashboard offered a project beyond the discovery limit")
+	}
+	posts := githubFixture(t, "octocat", 201, `{"name":"demo","owner":{"login":"octocat"},"private":true}`)
+	if err := createProject(createProjectOptions{name: "overflow", githubOwner: "octocat", githubRepo: "demo"}); err == nil || *posts != 0 {
+		t.Fatal("created a project beyond the discovery limit")
+	}
+	roots, warnings := projectDirectories(hostConfig{ProjectsDir: root})
+	if len(roots) != 128 || len(warnings) != 0 {
+		t.Fatalf("discovery incomplete: %d %v", len(roots), warnings)
+	}
+}
 func TestProjectCreatePreflightRejectsBadRemoteAndMissingIdentity(t *testing.T) {
 	root := creationHost(t)
 	for _, remote := range []string{"/tmp/repo", "../repo", "file:///tmp/repo", "ext::sh command", "https://user:token@example.test/a.git", "https://example.test/a?token=secret", "--upload-pack=bad", "git@-host:path", "git@host:-flag", "ssh://-host/path", "ssh://-user@host/path", "ssh://user%0Aname@host/path", "git@example.test:a\ncommand"} {
@@ -147,7 +212,7 @@ func TestProjectCreateFailureRetainsPartialFolderAndBlocksRetry(t *testing.T) {
 	original := creationGit
 	swap(t, &creationGit, func(ctx context.Context, dir string, identity bool, args ...string) (string, error) {
 		for _, arg := range args {
-			if arg == "commit" {
+			if arg == "commit-tree" {
 				return "", fmt.Errorf("simulated commit failure")
 			}
 		}

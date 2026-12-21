@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -135,5 +136,43 @@ func TestHistoryCommandPrintsOldestFirst(t *testing.T) {
 	}
 	if _, err := dispatch([]string{"history", "-n", "0"}); err == nil {
 		t.Error("accepted -n 0")
+	}
+}
+
+func TestHistoryNewestBlocks(t *testing.T) {
+	path := freshHistory(t)
+	write := func(suffix, content string) {
+		if err := os.WriteFile(path+suffix, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".1", `{"preview":"a","action":"old"}`+"\n")
+	write("", `{"preview":"a","action":"long","detail":"`+strings.Repeat("x", 130000)+`"}`+"\n"+`{"preview":"b"}`+"\nbroken\n"+`{"preview":"a","action":"last"}`)
+	got, err := readHistory("a", 3)
+	if err != nil || len(got) != 3 || got[0].Action != "last" || got[1].Action != "long" || got[2].Action != "old" {
+		t.Fatal(err, len(got))
+	}
+	write(".1", strings.Repeat("x", historyLimit+1))
+	if got, err := readHistory("a", 2); err != nil || len(got) != 2 {
+		t.Fatal("read beyond requested tail", err)
+	}
+}
+func BenchmarkRecentHistory(b *testing.B) {
+	b.Setenv("DEVKIT_STATE_DIR", b.TempDir())
+	row, _ := json.Marshal(event{Time: time.Now(), Action: "stop", Preview: "example-main", Worktree: "/tmp/Work/example", By: "dashboard", OK: true, Detail: "project cleanup"})
+	row = append(row, '\n')
+	buf := bytes.Repeat(row, historyLimit/len(row))
+	for _, p := range []string{historyPath(), historyPath() + ".1"} {
+		if e := os.WriteFile(p, buf, 0600); e != nil {
+			b.Fatal(e)
+		}
+	}
+	b.Log("total rows", 2*historyLimit/len(row))
+	b.ReportAllocs()
+	for b.Loop() {
+		rows, e := readHistory("", 300)
+		if e != nil || len(rows) != 300 {
+			b.Fatal(e)
+		}
 	}
 }

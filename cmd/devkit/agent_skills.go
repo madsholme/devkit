@@ -52,7 +52,8 @@ func skillFiles(dir string, content []byte) []skillFile {
 func agentSkillStatus(dir, version string, content []byte) string {
 	status := "current"
 	for _, file := range skillFiles(dir, content) {
-		switch state := file.status(dir, version); state {
+		state, _, _ := file.inspect(dir, version)
+		switch state {
 		case "current":
 		case "missing", "outdated":
 			status = state
@@ -63,30 +64,81 @@ func agentSkillStatus(dir, version string, content []byte) string {
 	return status
 }
 
-func (file skillFile) status(dir, version string) string {
-	b, e := readPrivate(filepath.Join(dir, file.name), 128<<10)
-	if os.IsNotExist(e) {
-		return "missing"
+// A missing file has a nil snapshot. Reject special files before opening them.
+func readSkillPath(path string, limit int64) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil, nil
 	}
-	if e != nil {
-		return "unsafe"
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, fail("Unsafe skill file at %s", path)
 	}
-	m, e := readPrivate(filepath.Join(dir, file.manifest), 4096)
-	var manifest secretsSkillManifest
-	if e != nil || json.Unmarshal(m, &manifest) != nil {
-		return "unmanaged"
-	}
-	if skillHash(b) != manifest.Hash {
-		return "edited"
-	}
-	if manifest.Version != version || !bytes.Equal(b, file.content) {
-		return "outdated"
-	}
-	return "current"
+	return readPrivate(path, limit)
 }
+
+// Version 4 could publish this exact helper before writing its first manifest.
+const vmOverlayV4Hash = "c18702ee112c7877c9f593b19a60490e91866239d552018bdf7641d609940952"
+
+func (file skillFile) inspect(dir, version string) (string, []byte, []byte) {
+	b, err := readSkillPath(filepath.Join(dir, file.name), 128<<10)
+	if err != nil {
+		return "unsafe", nil, nil
+	}
+	m, err := readSkillPath(filepath.Join(dir, file.manifest), 4096)
+	if err != nil {
+		return "unsafe", nil, nil
+	}
+	var manifest secretsSkillManifest
+	if m != nil {
+		if json.Unmarshal(m, &manifest) != nil || manifest.Version == "" {
+			return "unmanaged", nil, nil
+		}
+		if digest, err := hex.DecodeString(manifest.Hash); err != nil || len(digest) != sha256.Size {
+			return "unmanaged", nil, nil
+		}
+	}
+	if b == nil {
+		return "missing", nil, m
+	}
+	hash := skillHash(b)
+	current := bytes.Equal(b, file.content)
+	if m == nil {
+		if file.name == "create-overlay.py" && (current || hash == vmOverlayV4Hash) {
+			return "outdated", b, nil
+		}
+		return "unmanaged", nil, nil
+	}
+	// A managed upgrade can stop after publishing the bundled bytes. Only
+	// those exact bytes qualify for finishing the manifest update.
+	if hash != manifest.Hash && !current {
+		return "edited", nil, nil
+	}
+	if hash != manifest.Hash || manifest.Version != version || !current {
+		return "outdated", b, m
+	}
+	return "current", b, m
+}
+
 func installSecretsSkill(dir string) error {
 	return installAgentSkill(dir, secretsSkillVersion, canonicalSecretsSkill())
 }
+
+var saveSkillPath = func(path string, before, after []byte) error {
+	if before == nil {
+		return publishPrivate(path, after, os.Link)
+	}
+	if bytes.Equal(before, after) {
+		return nil
+	}
+	return publishPrivate(path, after, func(tmp, dest string) error {
+		current, err := readSkillPath(dest, int64(len(before)))
+		if err != nil || current == nil || !bytes.Equal(current, before) {
+			return fail("Skill file changed during install at %s", dest)
+		}
+		return os.Rename(tmp, dest)
+	})
+}
+
 func installAgentSkill(dir, version string, content []byte) error {
 	status := agentSkillStatus(dir, version, content)
 	if status == "current" {
@@ -99,19 +151,31 @@ func installAgentSkill(dir, version string, content []byte) error {
 		return e
 	}
 	for _, file := range skillFiles(dir, content) {
-		switch state := file.status(dir, version); state {
+		state, old, oldManifest := file.inspect(dir, version)
+		switch state {
 		case "current":
 			continue
 		case "missing", "outdated":
 		default:
 			return fail("Preserving %s file %s at %s", state, file.name, dir)
 		}
-		if e := writePrivate(filepath.Join(dir, file.name), file.content); e != nil {
+		path := filepath.Join(dir, file.name)
+		meta := filepath.Join(dir, file.manifest)
+		manifest, _ := json.Marshal(secretsSkillManifest{version, skillHash(file.content)})
+		// Create the manifest first for missing assets. For managed upgrades
+		// retain the old manifest until the new bytes are in place.
+		if old == nil {
+			if e := saveSkillPath(meta, oldManifest, manifest); e != nil {
+				return e
+			}
+		}
+		if e := saveSkillPath(path, old, file.content); e != nil {
 			return e
 		}
-		manifest, _ := json.Marshal(secretsSkillManifest{version, skillHash(file.content)})
-		if e := writePrivate(filepath.Join(dir, file.manifest), manifest); e != nil {
-			return e
+		if old != nil {
+			if e := saveSkillPath(meta, oldManifest, manifest); e != nil {
+				return e
+			}
 		}
 	}
 	return nil
@@ -356,7 +420,7 @@ func bundledAgentSkills() []bundledAgentSkill {
 	troubleshooting, _ := secretsSkillAssets.ReadFile("agent-assets/devkit-troubleshooting/SKILL.md")
 	return []bundledAgentSkill{
 		{"devkit-secrets", secretsSkillVersion, canonicalSecretsSkill(), secretsInstructionBody},
-		{"devkit-vms", "4", vm, vmInstructionBody},
+		{"devkit-vms", "5", vm, vmInstructionBody},
 		{"devkit-previews", "5", previews, previewsInstructionBody},
 		{"devkit-troubleshooting", "3", troubleshooting, troubleshootingInstructionBody},
 		{"devkit-projects", "5", projects, projectsInstructionBody},

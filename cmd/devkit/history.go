@@ -1,7 +1,7 @@
 package main
 
 import (
-	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -209,7 +209,7 @@ func failed(action, preview string, err error) {
 // readHistory returns the most recent events, newest first, optionally only those of one preview.
 func readHistory(preview string, limit int) ([]event, error) {
 	var events []event
-	for _, path := range []string{historyPath() + ".1", historyPath()} {
+	for _, path := range []string{historyPath(), historyPath() + ".1"} {
 		f, err := os.Open(path)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -217,31 +217,57 @@ func readHistory(preview string, limit int) ([]event, error) {
 		if err != nil {
 			return nil, err
 		}
-		scanner := bufio.NewScanner(f)
-		scanner.Buffer(make([]byte, 64*1024), 1<<20)
-		for scanner.Scan() {
+		err = readHistoryTail(f, func(line []byte) bool {
 			var e event
-			// A line cut short by a crash is skipped rather than hiding the rest.
-			if json.Unmarshal(scanner.Bytes(), &e) != nil {
-				continue
-			}
-			if preview == "" || e.Preview == preview {
+			if len(line) > 0 && json.Unmarshal(line, &e) == nil && (preview == "" || e.Preview == preview) {
 				events = append(events, e)
 			}
-		}
-		err = scanner.Err()
+			return limit > 0 && len(events) >= limit
+		})
 		f.Close()
 		if err != nil {
 			return nil, err
 		}
-	}
-	if limit > 0 && len(events) > limit {
-		events = events[len(events)-limit:]
-	}
-	for i, j := 0, len(events)-1; i < j; i, j = i+1, j-1 {
-		events[i], events[j] = events[j], events[i]
+		if limit > 0 && len(events) >= limit {
+			break
+		}
 	}
 	return events, nil
+}
+
+// Scan backwards so a dashboard refresh usually reads just one block. Carry
+// the partial first line into the preceding block, including across long lines.
+func readHistoryTail(f *os.File, visit func([]byte) bool) error {
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	const block = 64 << 10
+	buf := make([]byte, block)
+	var partial []byte
+	for end := info.Size(); end > 0; {
+		n := min(int64(block), end)
+		end -= n
+		if _, err := f.ReadAt(buf[:n], end); err != nil {
+			return err
+		}
+		lines := append(buf[:n], partial...)
+		for {
+			i := bytes.LastIndexByte(lines, '\n')
+			if len(lines)-i-1 >= historyLimit {
+				return fail("History event exceeds the size limit.")
+			}
+			if i < 0 && end > 0 {
+				partial = append(partial[:0], lines...)
+				break
+			}
+			if visit(lines[i+1:]) || i < 0 {
+				return nil
+			}
+			lines = lines[:i]
+		}
+	}
+	return nil
 }
 
 func shortHome(path string) string {

@@ -150,6 +150,9 @@ var repository = func() (string, string, error) {
 		return "", "", err
 	}
 	common, err := git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err == nil && !matchesDashboardCheckout(digest(common, root)) {
+		return "", "", fail("Dashboard checkout identity changed. Refresh and retry.")
+	}
 	return root, common, err
 }
 

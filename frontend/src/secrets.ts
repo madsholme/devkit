@@ -1,5 +1,5 @@
 import { ref } from 'vue'
-import { post } from './api'
+import { APIError, post } from './api'
 export interface SecretRecord { type?: 'value' | 'login'; username_env?: string; password_env?: string; name: string; resource: string; scope: string; inherited: boolean; effective: boolean; version: number; updated: string; deleted: boolean; deadline?: string }
 export interface SecretResource { id: string; kind: string; name: string; state: string; path?: string; deadline?: string; retired_by?: string }
 export interface CleanupConfig { automatic: boolean; branch: string; worktree: string; project: string; resume_after?: string }
@@ -32,7 +32,11 @@ export function confirmationPreview(request: SecretRequest, reply: SecretReply) 
 export async function secretRequest(request: SecretRequest) {
   try { return await post<SecretReply>('secrets', request) }
   catch (error) {
-    if (error instanceof Error) { try { const body = JSON.parse(error.message); if (typeof body.error === 'string') throw new Error(body.error) } catch (parsed) { if (parsed instanceof Error && !(parsed instanceof SyntaxError)) throw parsed } }
+    if (error instanceof APIError) {
+      let body
+      try { body = JSON.parse(error.message) } catch { throw error }
+      if (typeof body?.error === 'string') throw new APIError(body.error, error.status)
+    }
     throw error
   }
 }
