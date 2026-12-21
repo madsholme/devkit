@@ -2,14 +2,14 @@
 import { Badge } from '@madsholme/ui/badge'
 import { ago, short, commitSubject } from '../format'
 import type { GitState } from '../types'
-defineProps<{ tree: GitState }>()
+defineProps<{ tree: GitState; separateStatus?: boolean }>()
 </script>
 <template>
   <p class="commit-subject">{{ commitSubject(tree) }}</p>
   <div v-if="!tree.status_unavailable" class="metadata">
     <code>{{ short(tree.head) }}</code
     ><span v-if="tree.committed">{{ ago(new Date(tree.committed * 1000).toISOString()) }} ago</span
-    ><Badge v-if="tree.changes" variant="warning"
+    ><Badge v-if="!separateStatus && tree.changes" variant="warning"
       >{{ tree.changes }} uncommitted {{ tree.changes === 1 ? 'change' : 'changes' }}</Badge
     ><span v-if="!tree.upstream">No upstream</span
     ><span v-else-if="tree.ahead || tree.behind"

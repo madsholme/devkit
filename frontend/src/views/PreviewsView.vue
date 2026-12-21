@@ -8,7 +8,8 @@ import {
 } from 'lucide-vue-next'
 import { Badge } from '@madsholme/ui/badge'
 import { Button } from '@madsholme/ui/button'
-import InventoryToolbar from '../components/InventoryToolbar.vue'
+import GroupedInventory from '../v2/GroupedInventory.vue'
+import { webuiV2 } from '../webui'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -18,10 +19,9 @@ import {
 } from '@madsholme/ui/dropdown-menu'
 import { Table, TableHeader, TableHead, TableBody, TableRow, TableCell } from '@madsholme/ui/table'
 import { diagnosticHint, filters, state, act, showDetails, showLogs } from '../dashboard'
-import { ago, home, safeURL, short, up, wordsMatch, historyVerb } from '../format'
+import { ago, home, safeURL, short, up, historyVerb } from '../format'
 import StatusBadge from '../components/StatusBadge.vue'
 import CopyButton from '../components/CopyButton.vue'
-import FilterSelect from '../components/FilterSelect.vue'
 import ActionButton from '../components/ActionButton.vue'
 import type { Preview } from '../types'
 import { projectInventories } from '../projects'
@@ -29,29 +29,6 @@ import ProjectSecrets from '../components/ProjectSecrets.vue'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@madsholme/ui/dialog'
 const expanded = reactive(new Set<string>())
 const router = useRouter()
-const sharing = ref('')
-const rows = computed(() =>
-  (state.overview?.previews || []).filter(
-    (p) =>
-      (!sharing.value || Boolean(p.share) === (sharing.value === 'shared')) &&
-      (!filters.mode || p.mode === filters.mode) &&
-      (!filters.status || up(p.status) === (filters.status === 'up')) &&
-      wordsMatch(filters.previews, [
-        p.name,
-        p.project,
-        p.mode,
-        p.status,
-        p.branch,
-        p.commit,
-        p.head,
-        p.source_branch,
-        p.worktree,
-        p.url,
-        p.share ? `public shared ${p.share.url}` : '',
-        ...p.services.flatMap((s) => [s.name, s.image]),
-      ])
-  )
-)
 const orphans = computed(() => (state.overview?.repositories || []).filter((r) => r.orphans.length))
 const gone = computed(() => new Set(orphans.value.flatMap((r) => r.orphans.map((o) => o.name))))
 const recent = (preview: string) => state.history.filter((e) => e.preview === preview)
@@ -95,13 +72,6 @@ function timeLeft(expires: string) {
   const hours = Math.max(0, (Date.parse(expires) - Date.now()) / 3600000)
   return hours < 1 ? `${Math.round(hours * 60)}m left` : `${Math.round(hours)}h left`
 }
-const filtered = computed(() => Boolean(filters.previews || sharing.value || filters.mode || filters.status))
-function resetFilters() {
-  filters.previews = ''
-  sharing.value = ''
-  filters.mode = ''
-  filters.status = ''
-}
 </script>
 <template>
   <div v-if="orphans.length" class="notice">
@@ -122,289 +92,264 @@ function resetFilters() {
     </div>
   </div>
   <div class="workspace-surface previews-inventory" data-inventory>
-    <InventoryToolbar
-      v-model="filters.previews"
-      resource="preview"
-      placeholder="Find a preview or branch…"
-      :shown="rows.length"
-      :total="state.overview?.previews.length"
-      :filtered="filtered"
-      @reset="resetFilters"
+    <GroupedInventory
+      v-model="filters.previews" v-model:kind="filters.mode" v-model:status="filters.status"
+      section="previews" :rows="state.overview?.previews"
     >
-      <FilterSelect
-        v-model="filters.mode"
-        label="Preview mode"
-        :options="[
-          { value: '', label: 'All modes' },
-          { value: 'live', label: 'Live' },
-          { value: 'review', label: 'Review' },
-        ]"
-      /><FilterSelect
-        v-model="filters.status"
-        label="Preview status"
-        :options="[
-          { value: '', label: 'Any status' },
-          { value: 'up', label: 'Running' },
-          { value: 'down', label: 'Not running' },
-        ]"
-      />
-      <FilterSelect
-        v-model="sharing"
-        label="Preview sharing"
-        :options="[
-          { value: '', label: 'Any sharing' },
-          { value: 'shared', label: 'Public share' },
-          { value: 'private', label: 'No share' },
-        ]"
-      />
-    </InventoryToolbar>
-    <p v-if="!state.session.signed_in" class="note px-4 pb-2">{{ diagnosticHint }}</p>
-    <Table class="preview-table"
-      ><TableHeader
-        ><TableRow
-          ><TableHead>Preview</TableHead><TableHead>Status</TableHead><TableHead>Source</TableHead
-          ><TableHead>Uptime</TableHead><TableHead class="text-right">Actions</TableHead></TableRow
-        ></TableHeader
-      ><TableBody
-        ><template v-for="(preview, index) in rows" :key="preview.name"
-          ><TableRow
-            v-if="index === 0 || rows[index - 1]?.project !== preview.project"
-            class="group-row"
-            ><TableCell colspan="5">{{ preview.project }}</TableCell></TableRow
-          ><TableRow class="preview-row"
-            ><TableCell class="preview-identity"
-              ><div class="resource-identity">
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  :aria-label="`Show containers for ${preview.name}`"
-                  :aria-expanded="expanded.has(preview.name)"
-                  @click="toggleDetails(preview.name)"
-                  ><ChevronRight
-                    :size="16"
-                    :class="{ rotated: expanded.has(preview.name) }" /></Button
-                ><Badge variant="secondary">{{ preview.mode }}</Badge
-                ><button
-                  type="button"
-                  class="preview-name text-link font-semibold"
-                  :aria-expanded="expanded.has(preview.name)"
-                  @click="toggleDetails(preview.name)"
-                  >{{ preview.name }}</button>
-              </div>
-              <p class="path table-path">{{ home(preview.worktree) }}</p>
-              <div v-for="address in previewAddresses(preview)" :key="address.label"
-                class="flex min-w-0 items-center gap-1 text-xs">
-                <span class="text-muted-foreground shrink-0">{{ address.label }}</span>
-                <a :href="safeURL(address.url)" target="_blank" rel="noopener"
-                  class="text-link whitespace-normal [overflow-wrap:anywhere]"
-                  :aria-label="`Open ${address.label.toLowerCase()} URL ${address.url}`">{{ address.url }}</a>
-                <CopyButton :text="address.url" :label="`Copy ${address.label.toLowerCase()} URL for ${preview.name}`" />
-              </div>
-              <Badge v-if="gone.has(preview.name)" variant="warning"
-                >Worktree gone</Badge
-              ></TableCell
-            ><TableCell class="preview-status"
-              ><StatusBadge :status="preview.status" />
-              <p v-if="!expanded.has(preview.name)" class="note">
-                {{
-                  preview.services
-                    .filter((s) => !s.web && !(preview.share && s.name === 'share'))
-                    .map((s) => `${s.name} ${s.status}`)
-                    .join(' · ')
-                }}
-              </p></TableCell
-            ><TableCell class="preview-source" data-label="Source"
-              ><code
-                >{{
-                  preview.mode === 'live'
-                    ? preview.branch || 'detached'
-                    : preview.source_branch
-                    ? `from ${preview.source_branch}`
-                    : 'detached'
-                }}
-                ·
-                {{
-                  short(preview.mode === 'live' ? preview.head || preview.commit : preview.commit)
-                }}</code
-              >
-              <p v-if="preview.mode === 'live' && preview.changes" class="note">
-                <Badge variant="warning">{{ preview.changes }} uncommitted changes</Badge>
-              </p>
-              <p v-if="preview.mode !== 'live' && preview.behind" class="note">
-                <Badge variant="warning">{{ preview.behind }} commits behind</Badge>
-              </p></TableCell
-            ><TableCell class="preview-uptime" data-label="Uptime">{{ ago(preview.started) }}</TableCell
-            ><TableCell class="preview-actions"
-              ><div class="actions">
-                <DropdownMenu v-if="preview.share"
-                  ><DropdownMenuTrigger as-child
-                    ><Button
-                      variant="outline"
-                      size="sm"
-                      class="share-button"
-                      :title="`Public until ${new Date(preview.share.expires).toLocaleString()}`"
-                      >Public · {{ timeLeft(preview.share.expires) }}</Button
-                    ></DropdownMenuTrigger
-                  ><DropdownMenuContent align="end"
-                    ><DropdownMenuLabel>{{ preview.share.url }}</DropdownMenuLabel
-                    ><DropdownMenuItem as-child
-                      ><a :href="safeURL(preview.share.url)" target="_blank" rel="noopener"
-                        >Open public address</a
-                      ></DropdownMenuItem
-                    ><DropdownMenuItem
-                      v-if="state.session.signed_in"
-                      @select="act({ action: 'share', preview: preview.name })"
-                      >Extend…</DropdownMenuItem
-                    ><DropdownMenuItem
-                      v-if="state.session.signed_in"
-                      @select="act({ action: 'unshare', preview: preview.name })"
-                      >Stop sharing</DropdownMenuItem
-                    >
-                    <div class="flex items-center px-2 text-sm">
-                      Copy public address<CopyButton
-                        :text="preview.share.url"
-                        label="Copy public address"
-                      /></div></DropdownMenuContent
-                ></DropdownMenu>
-                <Button
-                  v-if="state.session.signed_in"
-                  size="sm"
-                  variant="ghost"
-                  @click="showLogs({ preview: preview.name }, preview.name)"
-                  >Logs</Button
-                >
-                <DropdownMenu v-if="state.session.signed_in"
-                  ><DropdownMenuTrigger as-child
-                    ><Button variant="outline" size="sm" :aria-label="`Actions for ${preview.name}`"
-                      ><MoreHorizontal :size="16" />Actions</Button
-                    ></DropdownMenuTrigger
-                  ><DropdownMenuContent align="end"
-                    > <DropdownMenuItem :disabled="!secretsCheckout(preview)"
-                      :title="!secretsCheckout(preview) ? 'The preview checkout is unavailable or ambiguous' : undefined"
-                      @select="secretsPreview = preview">Secrets</DropdownMenuItem
-                    ><DropdownMenuItem
-                      @select="
-                        act({
-                          action: up(preview.status) ? 'stop' : 'start',
-                          preview: preview.name,
-                        })
-                      "
-                      >{{ up(preview.status) ? 'Stop' : 'Start' }}</DropdownMenuItem
-                    ><DropdownMenuItem
-                      v-if="state.session.share && up(preview.status) && !preview.share"
-                      @select="act({ action: 'share', preview: preview.name })"
-                      >Share publicly…</DropdownMenuItem
-                    ><DropdownMenuItem
-                      class="text-destructive"
-                      @select="act({ action: 'destroy', preview: preview.name })"
-                      >Destroy…</DropdownMenuItem
-                    ></DropdownMenuContent
-                  ></DropdownMenu
-                >
-              </div></TableCell
-            ></TableRow
-          >
-          <TableRow v-if="expanded.has(preview.name)" class="detail-row"
-            ><TableCell colspan="5"
-              ><Table class="service-table"
-                ><TableHeader
-                  ><TableRow
-                    ><TableHead>Service</TableHead><TableHead>Status</TableHead
-                    ><TableHead>Ports / routes</TableHead><TableHead>Image / ID</TableHead
-                    ><TableHead>Uptime</TableHead><TableHead v-if="state.session.signed_in">Inspect</TableHead></TableRow
-                  ></TableHeader
-                ><TableBody
-                  ><TableRow v-for="service in preview.services" :key="service.name"
-                    ><TableCell
-                      ><div class="resource-identity">
-                        <ContainerIcon :size="15" /><strong>{{ service.name }}</strong
-                        ><Badge v-if="service.web" variant="outline">web</Badge>
-                      </div></TableCell
-                    ><TableCell data-label="Status"><StatusBadge :status="service.status" /></TableCell
-                    ><TableCell data-label="Ports / routes"
-                      ><div v-for="port in service.ports" :key="`${port.port}/${port.protocol}`">
-                        <code
-                          >{{ port.port
-                          }}{{ port.protocol !== 'tcp' ? `/${port.protocol}` : '' }}</code
-                        ><template v-if="port.routed">
-                          ←
-                          <template v-for="url in service.urls" :key="url"
-                            ><span
-                              v-if="url.replace(/^https?:\/\//, '').startsWith('*')"
-                              :title="url"
-                              >{{ routeLabel(url, preview) }} </span
-                            ><a
-                              v-else
-                              :href="safeURL(url)"
-                              target="_blank"
-                              rel="noopener"
-                              class="text-link"
-                              >{{ routeLabel(url, preview) }}
-                            </a></template
-                          ></template
-                        >
-                      </div></TableCell
-                    ><TableCell data-label="Image / ID"
-                      ><p class="path table-path">{{ service.image }}</p>
-                      <code>{{ service.id }}</code></TableCell
-                    ><TableCell data-label="Uptime">{{ ago(service.started) }}</TableCell
-                    ><TableCell v-if="state.session.signed_in"
-                      ><div class="actions">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          @click="
-                            showDetails(
-                              { preview: preview.name, service: service.name },
-                              `${preview.name} · ${service.name}`
-                            )
-                          "
-                          >Details</Button
+      <template #notice>
+        <p v-if="!state.session.signed_in" class="note px-4 pb-2">{{ diagnosticHint }}</p>
+      </template>
+      <template #default="{ rows }">
+        <Table class="preview-table"
+          ><TableHeader
+            ><TableRow
+              ><TableHead>Preview</TableHead><TableHead>Status</TableHead><TableHead>Source</TableHead
+              ><TableHead>Uptime</TableHead><TableHead class="text-right">Actions</TableHead></TableRow
+            ></TableHeader
+          ><TableBody
+            ><template v-for="(preview, index) in rows" :key="preview.name"
+              ><TableRow
+                v-if="!webuiV2 && (index === 0 || rows[index - 1]?.project !== preview.project)"
+                class="group-row"
+                ><TableCell colspan="5">{{ preview.project }}</TableCell></TableRow
+              ><TableRow class="preview-row"
+                ><TableCell class="preview-identity"
+                  ><div class="resource-identity">
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      :aria-label="`Show containers for ${preview.name}`"
+                      :aria-expanded="expanded.has(preview.name)"
+                      @click="toggleDetails(preview.name)"
+                      ><ChevronRight
+                        :size="16"
+                        :class="{ rotated: expanded.has(preview.name) }" /></Button
+                    ><Badge variant="secondary">{{ preview.mode }}</Badge
+                    ><button
+                      type="button"
+                      class="preview-name text-link font-semibold"
+                      :aria-expanded="expanded.has(preview.name)"
+                      @click="toggleDetails(preview.name)"
+                      >{{ preview.name }}</button>
+                  </div>
+                  <p class="path table-path">{{ home(preview.worktree) }}</p>
+                  <div v-for="address in previewAddresses(preview)" :key="address.label"
+                    class="flex min-w-0 items-center gap-1 text-xs">
+                    <span class="text-muted-foreground shrink-0">{{ address.label }}</span>
+                    <a :href="safeURL(address.url)" target="_blank" rel="noopener"
+                      class="text-link whitespace-normal [overflow-wrap:anywhere]"
+                      :aria-label="`Open ${address.label.toLowerCase()} URL ${address.url}`">{{ address.url }}</a>
+                    <CopyButton :text="address.url" :label="`Copy ${address.label.toLowerCase()} URL for ${preview.name}`" />
+                  </div>
+                  <Badge v-if="gone.has(preview.name)" variant="warning"
+                    >Worktree gone</Badge
+                  ></TableCell
+                ><TableCell class="preview-status"
+                  ><StatusBadge :status="preview.status" />
+                  <p v-if="!expanded.has(preview.name)" class="note">
+                    {{
+                      preview.services
+                        .filter((s) => !s.web && !(preview.share && s.name === 'share'))
+                        .map((s) => `${s.name} ${s.status}`)
+                        .join(' · ')
+                    }}
+                  </p></TableCell
+                ><TableCell class="preview-source" data-label="Source"
+                  ><code
+                    >{{
+                      preview.mode === 'live'
+                        ? preview.branch || 'detached'
+                        : preview.source_branch
+                        ? `from ${preview.source_branch}`
+                        : 'detached'
+                    }}
+                    ·
+                    {{
+                      short(preview.mode === 'live' ? preview.head || preview.commit : preview.commit)
+                    }}</code
+                  >
+                  <p v-if="preview.mode === 'live' && preview.changes" class="note">
+                    <Badge variant="warning">{{ preview.changes }} uncommitted changes</Badge>
+                  </p>
+                  <p v-if="preview.mode !== 'live' && preview.behind" class="note">
+                    <Badge variant="warning">{{ preview.behind }} commits behind</Badge>
+                  </p></TableCell
+                ><TableCell class="preview-uptime" data-label="Uptime">{{ ago(preview.started) }}</TableCell
+                ><TableCell class="preview-actions"
+                  ><div class="actions">
+                    <DropdownMenu v-if="preview.share"
+                      ><DropdownMenuTrigger as-child
                         ><Button
-                          variant="ghost"
+                          variant="outline"
                           size="sm"
-                          @click="
-                            showLogs(
-                              { preview: preview.name, service: service.name },
-                              `${preview.name} · ${service.name}`
-                            )
-                          "
-                          >Logs</Button
+                          class="share-button"
+                          :title="`Public until ${new Date(preview.share.expires).toLocaleString()}`"
+                          >Public · {{ timeLeft(preview.share.expires) }}</Button
+                        ></DropdownMenuTrigger
+                      ><DropdownMenuContent align="end"
+                        ><DropdownMenuLabel>{{ preview.share.url }}</DropdownMenuLabel
+                        ><DropdownMenuItem as-child
+                          ><a :href="safeURL(preview.share.url)" target="_blank" rel="noopener"
+                            >Open public address</a
+                          ></DropdownMenuItem
+                        ><DropdownMenuItem
+                          v-if="state.session.signed_in"
+                          @select="act({ action: 'share', preview: preview.name })"
+                          >Extend…</DropdownMenuItem
+                        ><DropdownMenuItem
+                          v-if="state.session.signed_in"
+                          @select="act({ action: 'unshare', preview: preview.name })"
+                          >Stop sharing</DropdownMenuItem
                         >
-                      </div></TableCell
-                    ></TableRow
-                  ></TableBody
-                ></Table
+                        <div class="flex items-center px-2 text-sm">
+                          Copy public address<CopyButton
+                            :text="preview.share.url"
+                            label="Copy public address"
+                          /></div></DropdownMenuContent
+                    ></DropdownMenu>
+                    <Button
+                      v-if="state.session.signed_in"
+                      size="sm"
+                      variant="ghost"
+                      @click="showLogs({ preview: preview.name }, preview.name)"
+                      >Logs</Button
+                    >
+                    <DropdownMenu v-if="state.session.signed_in"
+                      ><DropdownMenuTrigger as-child
+                        ><Button variant="outline" size="sm" :aria-label="`Actions for ${preview.name}`"
+                          ><MoreHorizontal :size="16" />Actions</Button
+                        ></DropdownMenuTrigger
+                      ><DropdownMenuContent align="end"
+                        > <DropdownMenuItem :disabled="!secretsCheckout(preview)"
+                          :title="!secretsCheckout(preview) ? 'The preview checkout is unavailable or ambiguous' : undefined"
+                          @select="secretsPreview = preview">Secrets</DropdownMenuItem
+                        ><DropdownMenuItem
+                          @select="
+                            act({
+                              action: up(preview.status) ? 'stop' : 'start',
+                              preview: preview.name,
+                            })
+                          "
+                          >{{ up(preview.status) ? 'Stop' : 'Start' }}</DropdownMenuItem
+                        ><DropdownMenuItem
+                          v-if="state.session.share && up(preview.status) && !preview.share"
+                          @select="act({ action: 'share', preview: preview.name })"
+                          >Share publicly…</DropdownMenuItem
+                        ><DropdownMenuItem
+                          class="text-destructive"
+                          @select="act({ action: 'destroy', preview: preview.name })"
+                          >Destroy…</DropdownMenuItem
+                        ></DropdownMenuContent
+                      ></DropdownMenu
+                    >
+                  </div></TableCell
+                ></TableRow
               >
-              <div v-if="recent(preview.name).length" class="recent-events">
-                <p
-                  v-for="(event, i) in recent(preview.name).slice(0, 4)"
-                  :key="i"
-                  :class="{ 'text-destructive': !event.ok }"
-                >
-                  <time>{{ ago(event.time) }} ago</time><strong>{{ historyVerb(event) }}</strong
-                  ><span>{{ event.by }}</span>
-                </p>
-                <Button size="sm" variant="link" @click="allEvents(preview.name)"
-                  >All {{ recent(preview.name).length }} events</Button
-                >
-              </div></TableCell
-            ></TableRow
-          ></template
-        ></TableBody
-      ></Table
-    >
-    <div v-if="!rows.length" class="empty-state">
-      <ContainerIcon :size="28" />
-      <h2>{{ state.overview ? 'No previews found' : state.errors.overview ? 'Previews unavailable' : 'Loading previews…' }}</h2>
-      <p v-if="state.overview">
-        {{
-          filtered
-            ? 'Try changing the filters.'
-            : 'Run devkit live in a worktree to start a preview.'
-        }}
-      </p>
-    </div>
+              <TableRow v-if="expanded.has(preview.name)" class="detail-row"
+                ><TableCell colspan="5"
+                  ><Table class="service-table"
+                    ><TableHeader
+                      ><TableRow
+                        ><TableHead>Service</TableHead><TableHead>Status</TableHead
+                        ><TableHead>Ports / routes</TableHead><TableHead>Image / ID</TableHead
+                        ><TableHead>Uptime</TableHead><TableHead v-if="state.session.signed_in">Inspect</TableHead></TableRow
+                      ></TableHeader
+                    ><TableBody
+                      ><TableRow v-for="service in preview.services" :key="service.name"
+                        ><TableCell
+                          ><div class="resource-identity">
+                            <ContainerIcon :size="15" /><strong>{{ service.name }}</strong
+                            ><Badge v-if="service.web" variant="outline">web</Badge>
+                          </div></TableCell
+                        ><TableCell data-label="Status"><StatusBadge :status="service.status" /></TableCell
+                        ><TableCell data-label="Ports / routes"
+                          ><div v-for="port in service.ports" :key="`${port.port}/${port.protocol}`">
+                            <code
+                              >{{ port.port
+                              }}{{ port.protocol !== 'tcp' ? `/${port.protocol}` : '' }}</code
+                            ><template v-if="port.routed">
+                              ←
+                              <template v-for="url in service.urls" :key="url"
+                                ><span
+                                  v-if="url.replace(/^https?:\/\//, '').startsWith('*')"
+                                  :title="url"
+                                  >{{ routeLabel(url, preview) }} </span
+                                ><a
+                                  v-else
+                                  :href="safeURL(url)"
+                                  target="_blank"
+                                  rel="noopener"
+                                  class="text-link"
+                                  >{{ routeLabel(url, preview) }}
+                                </a></template
+                              ></template
+                            >
+                          </div></TableCell
+                        ><TableCell data-label="Image / ID"
+                          ><p class="path table-path">{{ service.image }}</p>
+                          <code>{{ service.id }}</code></TableCell
+                        ><TableCell data-label="Uptime">{{ ago(service.started) }}</TableCell
+                        ><TableCell v-if="state.session.signed_in"
+                          ><div class="actions">
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              @click="
+                                showDetails(
+                                  { preview: preview.name, service: service.name },
+                                  `${preview.name} · ${service.name}`
+                                )
+                              "
+                              >Details</Button
+                            ><Button
+                              variant="ghost"
+                              size="sm"
+                              @click="
+                                showLogs(
+                                  { preview: preview.name, service: service.name },
+                                  `${preview.name} · ${service.name}`
+                                )
+                              "
+                              >Logs</Button
+                            >
+                          </div></TableCell
+                        ></TableRow
+                      ></TableBody
+                    ></Table
+                  >
+                  <div v-if="recent(preview.name).length" class="recent-events">
+                    <p
+                      v-for="(event, i) in recent(preview.name).slice(0, 4)"
+                      :key="i"
+                      :class="{ 'text-destructive': !event.ok }"
+                    >
+                      <time>{{ ago(event.time) }} ago</time><strong>{{ historyVerb(event) }}</strong
+                      ><span>{{ event.by }}</span>
+                    </p>
+                    <Button size="sm" variant="link" @click="allEvents(preview.name)"
+                      >All {{ recent(preview.name).length }} events</Button
+                    >
+                  </div></TableCell
+                ></TableRow
+              ></template
+            ></TableBody
+          ></Table
+        >
+      </template>
+      <template #empty="{ filtered }">
+        <div class="empty-state">
+          <ContainerIcon :size="28" />
+          <h2>{{ state.overview ? 'No previews found' : state.errors.overview ? 'Previews unavailable' : 'Loading previews…' }}</h2>
+          <p v-if="state.overview">
+            {{
+              filtered
+                ? 'Try changing the filters.'
+                : 'Run devkit live in a worktree to start a preview.'
+            }}
+          </p>
+        </div>
+      </template>
+    </GroupedInventory>
   </div>
   <Dialog :open="Boolean(secretsPreview)" @update:open="!$event && (secretsPreview = undefined)">
     <DialogContent class="preview-secrets-dialog">
@@ -439,6 +384,10 @@ function resetFilters() {
   outline: 2px solid var(--ring);
   outline-offset: 3px;
   border-radius: 2px;
+}
+@media (min-width: 768px) and (max-width: 1100px) {
+  .webui-v2 .previews-inventory :deep(.preview-table > thead > tr > th:nth-child(4)) { width: 10%; }
+  .webui-v2 .previews-inventory :deep(.preview-table > thead > tr > th:nth-child(2)) { width: 20%; }
 }
 @media (min-width: 768px) {
   .previews-inventory :deep(table) {

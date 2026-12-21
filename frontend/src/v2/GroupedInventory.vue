@@ -1,21 +1,30 @@
-<script setup lang="ts" generic="T extends Container | VM">
+<script setup lang="ts" generic="T extends InventoryRow">
 import { computed, ref, watch } from 'vue'
 import { ArrowUpRight, ChevronDown, FolderGit2, Layers } from 'lucide-vue-next'
-import type { Container, VM } from '../types'
-import { up, wordsMatch } from '../format'
+import { state } from '../dashboard'
 import { webuiV2 } from '../webui'
 import { projectInventories } from '../projects'
 import { projectLocation } from '../project-inventory'
 import FilterSelect from '../components/FilterSelect.vue'
 import InventoryToolbar from '../components/InventoryToolbar.vue'
-import { inventoryGroups } from './inventory-groups'
+import { inventoryGroups, matchesInventory, groupSummary, type InventoryRow, type InventorySection } from './inventory-groups'
 
-const props = defineProps<{ section: 'containers' | 'vms'; rows?: T[] }>()
+const props = defineProps<{ section: InventorySection; rows?: T[] }>()
 const query = defineModel<string>({ required: true })
-const isVM = computed(() => props.section === 'vms')
+const resource = computed(() => ({
+  containers: 'container', vms: 'virtual machine', previews: 'preview', worktrees: 'worktree',
+} as const)[props.section])
+const title = computed(() => props.section === 'vms' ? 'VM' :
+  resource.value[0].toUpperCase() + resource.value.slice(1))
+const placeholder = computed(() => {
+  if (webuiV2) return 'Search ' + resource.value + 's'
+  if (props.section === 'previews') return 'Find a preview or branch…'
+  return props.section === 'vms' ? 'Filter by VM or project…' : 'Find a container or image…'
+})
 const project = ref('')
-const status = ref('')
-const kind = ref('')
+const status = defineModel<string>('status', { default: '' })
+const kind = defineModel<string>('kind', { default: '' })
+const sharing = ref('')
 const collapsed = ref(new Set<string>())
 function toggle(key: string) {
   if (collapsed.value.has(key)) collapsed.value.delete(key)
@@ -23,7 +32,8 @@ function toggle(key: string) {
 }
 const inventory = computed(() => {
   const rows = props.rows ?? []
-  if (webuiV2) return inventoryGroups(rows, projectInventories.value, props.section)
+  if (webuiV2) return inventoryGroups(rows, projectInventories.value, props.section,
+    props.section === 'previews' ? state.overview?.repositories : undefined)
   return { groups: [{ key: '', label: '', path: '', rows }], branches: new Map<string, string>() }
 })
 const projectOptions = computed(() => [
@@ -33,61 +43,67 @@ const projectOptions = computed(() => [
 watch(projectOptions, options => {
   if (props.rows && !options.some(option => option.value === project.value)) project.value = ''
 })
-function running(row: T) {
-  return 'state' in row ? row.state === 'running' : up(row.status)
-}
-function matches(row: T, label: string) {
-  if (status.value && running(row) !== (status.value === 'up')) return false
-  const fields = [row.name, label, inventory.value.branches.get(row.id)]
-  if ('state' in row) {
-    return (!kind.value || row.display.split('+').includes(kind.value)) &&
-      wordsMatch(query.value, [...fields, row.project || 'Other VMs', row.source, row.display, row.state])
-  }
-  return (!kind.value || kind.value === (row.registered ? 'registered' : row.managed ? 'managed' : 'outside')) &&
-    wordsMatch(query.value, [...fields, row.project, row.preview, row.image, row.id, row.status])
-}
+const filters = computed(() => ({
+  query: query.value, status: status.value, kind: kind.value, sharing: sharing.value,
+}))
 const groups = computed(() => inventory.value.groups
   .filter(group => !project.value || project.value === group.key)
   .map(group => {
-    const rows = group.rows.filter(row => matches(row, group.label))
-    return { ...group, rows, running: rows.filter(running).length }
+    const rows = group.rows.filter(row => matchesInventory(
+      row, group.label, 'id' in row ? inventory.value.branches.get(row.id) : undefined,
+      filters.value
+    ))
+    return { ...group, rows, summary: groupSummary(rows) }
   })
   .filter(group => !webuiV2 || group.rows.length)
 )
 const shown = computed(() => groups.value.reduce((sum, group) => sum + group.rows.length, 0))
-const filtered = computed(() => Boolean(query.value || kind.value || status.value || project.value))
-watch([query, kind, status, project], () => collapsed.value.clear())
+const filtered = computed(() => Boolean(project.value || Object.values(filters.value).some(Boolean)))
+watch([filters, project], () => collapsed.value.clear())
 function resetFilters() {
   query.value = ''
   kind.value = ''
+  sharing.value = ''
   project.value = ''
   status.value = ''
 }
 </script>
 
 <template>
-  <InventoryToolbar
+  <InventoryToolbar v-if="webuiV2 || section !== 'worktrees'"
     v-model="query"
-    :resource="isVM ? 'virtual machine' : 'container'"
-    :placeholder="isVM
-      ? webuiV2 ? 'Search virtual machines' : 'Filter by VM or project…'
-      : webuiV2 ? 'Search containers' : 'Find a container or image…'"
+    :resource="resource"
+    :placeholder="placeholder"
     :shown="shown"
     :total="rows?.length"
     :filtered="filtered"
     @reset="resetFilters"
   >
     <FilterSelect v-if="webuiV2" v-model="project"
-      :label="isVM ? 'VM project' : 'Container project'" :options="projectOptions" />
-    <FilterSelect v-if="webuiV2 || !isVM" v-model="status"
-      :label="isVM ? 'VM status' : 'Container status'"
+      :label="title + ' project'" :options="projectOptions" />
+    <FilterSelect v-if="section === 'previews'" v-model="kind" label="Preview mode"
+      :options="[
+        { value: '', label: 'All modes' },
+        { value: 'live', label: 'Live' },
+        { value: 'review', label: 'Review' },
+      ]"
+    />
+    <FilterSelect v-if="section === 'worktrees'" v-model="status" label="Worktree status"
+      :options="[
+        { value: '', label: 'Any status' },
+        { value: 'changed', label: 'With changes' },
+        { value: 'clean', label: 'Clean' },
+        { value: 'unavailable', label: 'Unavailable' },
+      ]"
+    />
+    <FilterSelect v-else-if="webuiV2 || section !== 'vms'" v-model="status" :label="title + ' status'"
       :options="[
         { value: '', label: 'Any status' },
         { value: 'up', label: 'Running' },
         { value: 'down', label: 'Not running' },
       ]"
     />
-    <FilterSelect v-if="!isVM" v-model="kind" label="Container ownership"
+    <FilterSelect v-if="section === 'containers'" v-model="kind" label="Container ownership"
       :options="[
         { value: '', label: 'All containers' },
         { value: 'managed', label: 'Managed' },
@@ -95,7 +111,7 @@ function resetFilters() {
         { value: 'outside', label: 'Outside devkit' },
       ]"
     />
-    <FilterSelect v-else-if="webuiV2" v-model="kind" label="VM display"
+    <FilterSelect v-else-if="section === 'vms' && webuiV2" v-model="kind" label="VM display"
       :options="[
         { value: '', label: 'All displays' },
         { value: 'spice', label: 'SPICE' },
@@ -104,7 +120,22 @@ function resetFilters() {
         { value: 'unknown', label: 'Unknown' },
       ]"
     />
+    <FilterSelect v-else-if="section === 'previews'" v-model="sharing" label="Preview sharing"
+      :options="[
+        { value: '', label: 'Any sharing' },
+        { value: 'shared', label: 'Public share' },
+        { value: 'private', label: 'No share' },
+      ]"
+    />
+    <FilterSelect v-else-if="section === 'worktrees'" v-model="kind" label="Worktree previews"
+      :options="[
+        { value: '', label: 'All worktrees' },
+        { value: 'with', label: 'With previews' },
+        { value: 'without', label: 'No previews' },
+      ]"
+    />
   </InventoryToolbar>
+  <slot name="notice" />
   <section v-for="group in groups" :key="group.key" :aria-label="group.label || undefined"
     :class="{ 'inventory-group': webuiV2 }">
     <header v-if="webuiV2">
@@ -113,15 +144,15 @@ function resetFilters() {
           <ChevronDown :size="16" />
           <component :is="group.path ? FolderGit2 : Layers" :size="18" />
           <strong>{{ group.label }}</strong>
-          <span>{{ group.running }} of {{ group.rows.length }} running</span>
+          <span>{{ group.summary }}</span>
         </button>
       </h2>
-      <RouterLink v-if="group.path" :to="projectLocation(group.path, section)"
-        :aria-label="'Open ' + group.label + (isVM ? ' virtual machines' : ' containers')" :title="group.path">
+      <RouterLink v-if="group.path" :to="projectLocation(group.path, section === 'previews' ? 'worktrees' : section)"
+        :aria-label="'Open ' + group.label + ' ' + resource + 's'" :title="group.path">
         <span>Open project</span><ArrowUpRight :size="17" />
       </RouterLink>
     </header>
-    <slot v-if="!collapsed.has(group.key)" :rows="group.rows" :branches="inventory.branches" />
+    <slot v-if="!collapsed.has(group.key)" :rows="group.rows" :branches="inventory.branches" :path="group.path" />
   </section>
   <slot v-if="!shown" name="empty" :filtered="filtered" />
 </template>
@@ -139,18 +170,19 @@ function resetFilters() {
 .inventory-group header strong { overflow-wrap: anywhere; font-size: 16px; }
 .inventory-group svg { color: var(--ink); flex: none; }
 .inventory-group button[aria-expanded=false] svg:first-child { transform: rotate(-90deg); }
-.inventory-group button span { font-size: 13px; font-weight: 500; color: var(--muted-foreground); white-space: nowrap; }
+.inventory-group button span { font-size: 13px; font-weight: 500; color: var(--muted-foreground); text-align: left; }
 .inventory-group a { color: var(--ink); font-size: 13px; font-weight: 600; min-height: 44px; gap: 4px; }
 .inventory-group a:hover { text-decoration: underline; }
 .webui-v2 .inventory-toolbar :deep(.filter-select) { max-width: 14rem; }
-@media (min-width: 901px) and (max-width: 1360px) {
+@media (min-width: 768px) and (max-width: 1360px) {
   .inventory-group :deep(:is(th,td)) { padding-inline: 10px; }
   .inventory-group :deep(.actions) { gap: 3px; }
   .inventory-group :deep(.actions button) { padding-inline: 8px; }
 }
 @media (max-width: 900px) {
   .webui-v2 .inventory-toolbar :deep(.filter-select) { max-width: none; }
-  .webui-v2 .inventory-toolbar :deep(.filter-select:first-of-type) { grid-column: 1 / -1; }
+  .webui-v2 .inventory-toolbar :deep(.inventory-results),
+  .webui-v2 .inventory-toolbar:not(:has(#preview-search)) :deep(.filter-select:first-of-type) { grid-column: 1 / -1; }
 }
 @media (max-width: 600px) {
   .inventory-group header { padding: 0 8px 0 12px; }

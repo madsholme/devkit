@@ -29,6 +29,16 @@ layout and last global view.
   Virtual machines tab when Devkit can identify the repository. Guests with
   missing or conflicting project claims appear under **Unassigned**. Expand
   **Connections** on a guest to see its connection options.
+- **Previews** groups live and review previews by project and shows how many
+  matching previews are running. Combine the project filter with mode, status,
+  sharing or search. Expand a preview to inspect its services and history.
+- **Worktrees** groups checkouts by project and counts those with uncommitted
+  changes. Filter by Git status or preview presence, or search for a branch,
+  path, commit or preview. Unavailable Git status is shown separately.
+  Choose a branch to open its checkout. **Open project** in either view goes
+  to the project's Worktrees tab. Unmatched repositories and previews remain
+  visible without a project link. A preview with a missing checkout can still
+  appear under its uniquely matched repository, but cannot open checkout secrets.
 - Search Projects by name, path, branch or runtime. Switch between list and grid.
   The amber count includes local changes across all checkouts. Open a resource
   count to see the matching project section. Press `/` to focus the current search

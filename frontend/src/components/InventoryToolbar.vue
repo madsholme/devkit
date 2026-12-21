@@ -5,7 +5,7 @@ import { Input } from '@madsholme/ui/input'
 import { Button } from '@madsholme/ui/button'
 
 defineProps<{
-  resource: 'project' | 'preview' | 'container' | 'virtual machine'
+  resource: 'project' | 'preview' | 'container' | 'virtual machine' | 'worktree'
   placeholder: string
   shown: number
   total?: number
