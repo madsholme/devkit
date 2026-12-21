@@ -19,3 +19,14 @@ deferred secret retirement while Git holds a branch.
 5. Run Go tests, vet, formatting, frontend tests, build, synthetic browser checks
    and disposable installer verification. Integrate and rebuild under the
    repository workflow. No live cleanup or remote service rollout.
+
+## Verification
+
+Go tests, vet and formatting passed, including stale reviews after a checkout
+switch, secret update, container replacement or unexpected Compose edit during
+unsharing. The frontend build, 48 contract tests and 52 browser tests passed.
+Disposable installer checks covered the three agent profiles and preservation
+of edits. The QEMU lifecycle runner verified authenticated cleanup and retained
+disk hashes. Docker and OpenBao used fixtures. No Docker daemon was available
+for the live container suite. Fresh agent sessions and remote hosts were outside
+this verification.

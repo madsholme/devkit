@@ -294,3 +294,53 @@ func TestProjectCleanupDashboard(t *testing.T) {
 		t.Fatal(job)
 	}
 }
+
+func TestProjectCleanupSharedPreviewDrift(t *testing.T) {
+	for _, drift := range []string{"none", "model", "container"} {
+		t.Run(drift, func(t *testing.T) {
+			r, rows := cleanupRepo(t)
+			path := addCleanupPreview(t, r, rows, "demo-main", "main", "a", "running")
+			model, err := readCompose(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			web := object(object(model, "services"), "web")
+			object(web, "labels")["devkit.web"] = "true"
+			web["environment"] = map[string]any{"DEVKIT_PUBLIC_URL": "https://demo.example"}
+			if err := writeCompose(path, model); err != nil {
+				t.Fatal(err)
+			}
+			share := cleanupContainer(r.common, "demo-main", "b", "running")
+			share.Config.Labels["devkit.service"] = "share"
+			delete(share.Config.Labels, "com.docker.compose.project")
+			*rows = append(*rows, share)
+			swap(t, &gcSilentUnshare, func(id string) error {
+				*rows = (*rows)[:1]
+				delete(object(web, "environment"), "DEVKIT_PUBLIC_URL")
+				switch drift {
+				case "model":
+					web["image"] = "unexpected"
+				case "container":
+					(*rows)[0].ID = strings.Repeat("c", 64)
+				}
+				return writeCompose(path, model)
+			})
+			called := false
+			swap(t, &quietComposeCleanup, func(string, ...string) error {
+				called = true
+				(*rows)[0].State.Running = false
+				(*rows)[0].State.Status = "exited"
+				return nil
+			})
+			p := cleanupCLIResult(t, 0, "--all")
+			want := 1
+			if drift == "none" {
+				want = 0
+			}
+			cleanupCLIResult(t, want, "--all", "--confirm", p.Data.Confirmation)
+			if called != (drift == "none") {
+				t.Fatal("unexpected compose invocation", called)
+			}
+		})
+	}
+}

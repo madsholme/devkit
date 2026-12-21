@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -72,7 +73,7 @@ func (p *projectCleanupPlan) planContainers(ctx context.Context, inv worktreeEvi
 			continue
 		}
 		path := filepath.Join(runDir(common, id), "compose.json")
-		fingerprint, err := previewCleanupFingerprint(path, l, rows, i.Action)
+		fingerprint, afterUnshare, err := previewCleanupFingerprint(path, l, rows, i.Action)
 		if err != nil {
 			i.pending(err.Error())
 			continue
@@ -82,7 +83,7 @@ func (p *projectCleanupPlan) planContainers(ctx context.Context, inv worktreeEvi
 			continue
 		}
 		i.fingerprint = fingerprint
-		i.apply = func(ctx context.Context) error { return p.applyPreview(ctx, i, l, path, state, shares > 0) }
+		i.apply = func(ctx context.Context) error { return p.applyPreview(ctx, i, l, path, state, afterUnshare) }
 	}
 	owners, err := existingContainerProjectsWith(rows, func(root string) ([]worktree, error) { return observationTrees(ctx, root) })
 	if err != nil {
@@ -123,18 +124,27 @@ func (p *projectCleanupPlan) planContainers(ctx context.Context, inv worktreeEvi
 	return nil
 }
 
-func previewCleanupFingerprint(path string, l map[string]string, rows []container, action string) (string, error) {
+func previewCleanupFingerprint(path string, l map[string]string, rows []container, action string) (string, string, error) {
 	data, err := readPrivate(path, 16<<20)
-	if err != nil {
-		return "", fail("Cannot verify the saved Compose model.")
+	if err != nil || !json.Valid(data) {
+		return "", "", fail("Cannot verify the saved Compose model.")
 	}
 	if action == "remove" {
 		if _, err := pendingInitialBuild(path); err != nil {
-			return "", fail("Check the pending initial build before removal.")
+			return "", "", fail("Check the pending initial build before removal.")
 		}
 	}
 	id := l["devkit.preview"]
+	model, err := decodeObject(data)
+	if err != nil || (model["name"] != nil && model["name"] != id) {
+		return "", "", fail("Cannot verify the saved Compose project.")
+	}
+	source := savedSourceLabels(model, l["devkit.repository"], id)
+	if !maps.Equal(previewSourceLabels(source), previewSourceLabels(l)) {
+		return "", "", fail("Saved preview identity changed.")
+	}
 	guard := action
+	connector := ""
 	ids := []string{}
 	for _, c := range rows {
 		labels := c.Config.Labels
@@ -143,58 +153,72 @@ func previewCleanupFingerprint(path string, l map[string]string, rows []containe
 		}
 		if !fullContainerID.MatchString(c.ID) || labels[managedLabel] != "true" || labels["devkit.repository"] != l["devkit.repository"] || labels["devkit.preview"] != id ||
 			(labels["devkit.service"] != "share" && labels["com.docker.compose.project"] != id) || !matchingPreviewSources(l, []container{c}) {
-			return "", fail("Conflicting Docker ownership.")
+			return "", "", fail("Conflicting Docker ownership.")
 		}
 		if labels["devkit.service"] == "share" {
 			// A recovery stop never permits share revocation.
+			if connector != "" {
+				return "", "", fail("Conflicting share connectors.")
+			}
 			guard = "unshare"
+			connector = c.ID + ":" + c.State.Status
+			continue
 		} else if action != "remove" && c.HostConfig.AutoRemove {
-			return "", fail("Stopping this preview would auto-remove a container. Inspect it before cleanup.")
+			return "", "", fail("Stopping this preview would auto-remove a container. Inspect it before cleanup.")
 		}
 		ids = append(ids, c.ID+":"+c.State.Status)
 	}
 	if err := previewRecoveryGuard(id, guard); err != nil {
-		return "", err
+		return "", "", err
 	}
 	sort.Strings(ids)
-	return digest(digest(string(data)), strings.Join(ids, ",")), nil
+	// Unsharing can rewrite the saved model. Permit only that exact change
+	// and the disappearance of the reviewed connector.
+	fingerprint := func(share string) string {
+		b, _ := json.Marshal(model)
+		return digest(string(b), strings.Join(ids, ","), share)
+	}
+	before := fingerprint(connector)
+	if connector == "" {
+		return before, "", nil
+	}
+	applyPublicURL(model, id, "")
+	return before, fingerprint(""), nil
 }
 
-func (p *projectCleanupPlan) applyPreview(ctx context.Context, i *cleanupItem, l map[string]string, path, state string, shared bool) error {
+func (p *projectCleanupPlan) applyPreview(ctx context.Context, i *cleanupItem, l map[string]string, path, state, afterUnshare string) error {
 	unlock, err := lockPreview(i.ID)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	check := func(before bool) error {
+	check := func(expected string) error {
 		inv, err := cleanupMembership(ctx, p.checkout)
 		if err != nil {
 			return err
 		}
 		_, now := gcSourceState(l, inv)
-		data, err := readPrivate(path, 16<<20)
-		var model map[string]any
-		if now != state || err != nil || json.Unmarshal(data, &model) != nil || !maps.Equal(previewSourceLabels(savedSourceLabels(model, p.checkout.Common, i.ID)), previewSourceLabels(l)) {
+		if now != state || !slices.Equal(inv.trees(), p.trees) {
 			return fail("Preview changed.")
 		}
 		rows, err := hostContainers(ctx)
 		if err != nil {
 			return err
 		}
-		fp, err := previewCleanupFingerprint(path, l, rows, i.Action)
-		if err != nil || (before && fp != i.fingerprint) {
+		fp, _, err := previewCleanupFingerprint(path, l, rows, i.Action)
+		if err != nil || fp != expected {
 			return fail("Preview changed.")
 		}
 		return ctx.Err()
 	}
-	if err := check(true); err != nil {
+	if err := check(i.fingerprint); err != nil {
 		return err
 	}
-	if shared {
+	if afterUnshare != "" {
 		if err := gcSilentUnshare(i.ID); err != nil {
 			return err
 		}
-		if err := check(false); err != nil {
+		if err := check(afterUnshare); err != nil {
 			return err
 		}
 	}
