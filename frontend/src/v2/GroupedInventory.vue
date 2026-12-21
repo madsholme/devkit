@@ -12,11 +12,18 @@ import { inventoryGroups, matchesInventory, groupSummary, type InventoryRow, typ
 const props = defineProps<{ section: InventorySection; rows?: T[] }>()
 const query = defineModel<string>({ required: true })
 const resource = computed(() => ({
-  containers: 'container', vms: 'virtual machine', previews: 'preview', worktrees: 'worktree', history: 'event',
+  containers: 'container', vms: 'virtual machine', previews: 'preview', worktrees: 'worktree', history: 'event', secrets: 'checkout',
 } as const)[props.section])
-const title = computed(() => props.section === 'vms' ? 'VM' : props.section === 'history' ? 'History' :
-  resource.value[0].toUpperCase() + resource.value.slice(1))
+const title = computed(() => {
+  if (props.section === 'vms') return 'VM'
+  if (props.section === 'history') return 'History'
+  if (props.section === 'secrets') return 'Secrets'
+  return resource.value[0].toUpperCase() + resource.value.slice(1)
+})
+const projectSection = computed(() => props.section === 'previews' ? 'worktrees' :
+  props.section === 'history' ? 'overview' : props.section)
 const placeholder = computed(() => {
+  if (props.section === 'secrets') return 'Search checkouts'
   if (props.section === 'history') return webuiV2 ? 'Search history' : 'Filter by preview, action or initiator…'
   if (webuiV2) return 'Search ' + resource.value + 's'
   if (props.section === 'previews') return 'Find a preview or branch…'
@@ -54,7 +61,8 @@ const groups = computed(() => inventory.value.groups
       row, group.label, 'id' in row ? inventory.value.branches.get(row.id) : undefined,
       filters.value
     ))
-    return { ...group, rows, summary: groupSummary(rows) }
+    const canOpen = props.section !== 'secrets' || group.rows.some(row => 'main' in row && row.main && row.git)
+    return { ...group, rows, canOpen, summary: groupSummary(rows) }
   })
   .filter(group => !webuiV2 || group.rows.length)
 )
@@ -96,6 +104,13 @@ function resetFilters() {
         { value: 'done', label: 'Successful only' },
       ]"
     />
+    <FilterSelect v-else-if="section === 'secrets'" v-model="status" label="Checkout type"
+      :options="[
+        { value: '', label: 'All checkouts' },
+        { value: 'main', label: 'Main checkouts' },
+        { value: 'linked', label: 'Linked worktrees' },
+      ]"
+    />
     <FilterSelect v-else-if="section === 'worktrees'" v-model="status" label="Worktree status"
       :options="[
         { value: '', label: 'Any status' },
@@ -135,9 +150,10 @@ function resetFilters() {
         { value: 'private', label: 'No share' },
       ]"
     />
-    <FilterSelect v-else-if="section === 'worktrees'" v-model="kind" label="Worktree previews"
+    <FilterSelect v-else-if="section === 'worktrees' || section === 'secrets'" v-model="kind"
+      :label="section === 'secrets' ? 'Checkout previews' : 'Worktree previews'"
       :options="[
-        { value: '', label: 'All worktrees' },
+        { value: '', label: section === 'secrets' ? 'Any previews' : 'All worktrees' },
         { value: 'with', label: 'With previews' },
         { value: 'without', label: 'No previews' },
       ]"
@@ -164,9 +180,9 @@ function resetFilters() {
           <span>{{ group.summary }}</span>
         </button>
       </h2>
-      <RouterLink v-if="group.path" :to="projectLocation(group.path, section === 'previews' ? 'worktrees' : section === 'history' ? 'overview' : section)"
-        :aria-label="'Open ' + group.label + ' ' + (section === 'history' ? 'overview' : resource + 's')" :title="group.path">
-        <span>Open project</span><ArrowUpRight :size="17" />
+      <RouterLink v-if="group.path && group.canOpen" :to="projectLocation(group.path, projectSection)"
+        :aria-label="section === 'secrets' ? 'Secrets for ' + group.label : 'Open ' + group.label + ' ' + (section === 'history' ? 'overview' : resource + 's')" :title="group.path">
+        <span>{{ section === 'secrets' ? 'Project secrets' : 'Open project' }}</span><ArrowUpRight :size="17" />
       </RouterLink>
     </header>
     <slot v-if="!collapsed.has(group.key)" :rows="group.rows" :branches="inventory.branches" :path="group.path" />

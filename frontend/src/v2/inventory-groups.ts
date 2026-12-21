@@ -1,11 +1,12 @@
 import type { HistoryRow } from './history-groups'
 import { historyVerb, home, up, wordsMatch } from '../format'
-import type { Container, Preview, Repository, VM, Worktree } from '../types'
+import type { Checkout, Container, Preview, Repository, VM, Worktree } from '../types'
 import type { ProjectInventory } from '../project-inventory'
 
 export type WorktreeRow = Worktree & { repository: string }
-export type InventoryRow = Container | VM | Preview | WorktreeRow | HistoryRow
-export type InventorySection = 'containers' | 'vms' | 'previews' | 'worktrees' | 'history'
+export type SecretCheckout = Checkout & { main: boolean; projectPath: string; projectName: string }
+export type InventoryRow = SecretCheckout | Container | VM | Preview | WorktreeRow | HistoryRow
+export type InventorySection = 'containers' | 'vms' | 'previews' | 'worktrees' | 'history' | 'secrets'
 
 interface Group<T> {
   key: string
@@ -19,13 +20,13 @@ function fallback(row: InventoryRow) {
     if (row.group?.key.startsWith('checkout:'))
       return { key: row.group.key, label: 'Checkout · ' + home(row.group.label) }
     if (row.group) return row.group
-  } else if ('path' in row) {
+  } else if ('repository' in row && 'path' in row) {
     return { key: 'repo:' + row.repository, label: home(row.repository.replace(/\/\.git$/, '')) }
   } else if ('mode' in row) {
     if (row.project) return { key: 'preview:' + row.project, label: 'Devkit · ' + row.project }
   } else if ('state' in row) {
     if (row.project && !row.project_note) return { key: 'vm:' + row.project, label: row.project }
-  } else if (row.project) {
+  } else if ('managed' in row && row.project) {
     // A Compose label can match a Devkit project name without belonging to it.
     const source = row.registered || row.managed ? 'Devkit' : 'Compose'
     return { key: source + ':' + row.project, label: source + ' · ' + row.project }
@@ -45,7 +46,7 @@ export function inventoryGroups<T extends InventoryRow>(
     const group: Group<T> = {
       key: 'project:' + project.path, label: project.name, path: project.path, rows: [],
     }
-    if (section === 'previews' || section === 'worktrees') {
+    if (section === 'previews' || section === 'worktrees' || section === 'secrets') {
       // A stale or multiply claimed checkout must never link to an arbitrary project.
       for (const { path } of inventory.checkouts) {
         owners.set(path, owners.has(path) ? undefined : group)
@@ -98,6 +99,8 @@ export function groupSummary(rows: InventoryRow[]) {
     const failed = rows.filter(row => 'action' in row && !row.ok).length
     return rows.length + (rows.length === 1 ? ' event' : ' events') + ' · ' + failed + ' failed'
   }
+  if (rows[0] && 'main' in rows[0])
+    return rows.length + (rows.length === 1 ? ' checkout' : ' checkouts')
   if (rows[0] && 'path' in rows[0]) {
     const count = rows.length + (rows.length === 1 ? ' worktree' : ' worktrees')
     const changed = rows.filter(row => 'path' in row && !row.status_unavailable && row.changes > 0).length
@@ -115,6 +118,10 @@ export function matchesInventory(
     return (!status || status === (row.ok ? 'done' : 'failed')) && (!kind || kind === row.by) &&
       wordsMatch(query, [label, row.action, historyVerb(row), row.preview, row.worktree,
         row.by === 'auto' ? 'Automatic' : row.by, row.ok ? 'done' : 'failed'])
+  }
+  if ('main' in row) {
+    return (!status || row.main === (status === 'main')) && (!kind || (kind === 'with') === Boolean(row.previews.length)) &&
+      wordsMatch(query, [label, row.branch || 'Detached', row.path, ...row.previews.map(p => p.name)])
   }
   if ('path' in row) {
     const git = row.status_unavailable ? 'unavailable' : row.changes ? 'changed' : 'clean'

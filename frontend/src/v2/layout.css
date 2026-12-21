@@ -78,7 +78,7 @@ html.webui-v2:not([data-theme]):not(.dark) {
 }
 .v2-sidebar nav small { margin-left: auto; font-size: 13px; }
 .v2-sidebar :where(a:not(.brand),button):hover, .v2-actions button:hover { background: var(--muted); }
-.v2-sidebar nav :is([aria-current=page],.selected) { background: var(--tint); color: var(--ink); font-weight: 650; }
+.v2-actions [aria-current=page], .v2-sidebar nav :is([aria-current=page],.selected) { background: var(--tint); color: var(--ink); font-weight: 650; }
 .v2-sidebar svg, .v2-actions svg, .v2-summary span > span svg {
   width: 19px;
   height: 19px;
@@ -180,7 +180,7 @@ html.webui-v2:not([data-theme]):not(.dark) {
   .v2-top .brand img { width: 28px; height: 28px; }
   .v2-top .brand small { font-size: 11px; padding: 1px 5px; }
   .v2-actions { gap: 2px; }
-  .v2-actions button { min-height: 44px; min-width: 44px; padding: 0; }
+  .v2-actions button { min-height: 44px; min-width: 44px; padding: 0; justify-content: center; }
   .v2-actions .settings-trigger span { display: none; }
   .v2-top .host-line { order: 3; width: 100%; gap: 8px; flex-wrap: wrap; }
   .v2-top .host-identity strong { font-size: 13px; }
@@ -322,6 +322,7 @@ html.webui-v2:not([data-theme]):not(.dark) {
 }
 
 .webui-v2 .dashboard-dialog.quick-secrets-dialog {
+  overflow-wrap: anywhere;
   max-width: 56rem;
   grid-template-columns: minmax(0,1fr);
 }

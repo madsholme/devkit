@@ -14,7 +14,6 @@ import { Checkbox } from '@madsholme/ui/checkbox'
 import { state, confirmationInfo, runAction, signIn, loadLogs, visibleLogs } from '../dashboard'
 import CreateProjectForm from './CreateProjectForm.vue'
 import DetailsPanel from './DetailsPanel.vue'
-import QuickSecrets from '../v2/QuickSecrets.vue'
 import SystemPanel from './SystemPanel.vue'
 import CopyButton from './CopyButton.vue'
 import InventoryNotice from './InventoryNotice.vue'
@@ -43,7 +42,6 @@ const titles: Record<string, string> = {
   details: 'Container details',
   logs: 'Logs',
   pair: 'Pair device',
-  'quick-secrets': 'Secrets',
   system: 'System monitor',
 }
 const descriptions: Record<string, string> = {
@@ -55,7 +53,6 @@ const descriptions: Record<string, string> = {
   details: 'Container configuration, health and masked environment values.',
   logs: 'Recent container output. Follow to stream new lines.',
   pair: 'Connect one phone or computer to T3 Code.',
-  'quick-secrets': 'Choose a checkout to copy or reveal its effective secrets.',
   system:
     'Host resources and container usage. Container and process sampling runs while this view is open.',
 }
@@ -116,11 +113,10 @@ const qrPath = computed(
 )
 </script>
 <template>
-  <Dialog :open="Boolean(state.dialog)" @update:open="!$event && (state.dialog = '')"
+  <Dialog :open="Boolean(state.dialog) && state.dialog !== 'quick-secrets'" @update:open="!$event && (state.dialog = '')"
     ><DialogContent
       :class="[
         'dashboard-dialog',
-        { 'quick-secrets-dialog': state.dialog === 'quick-secrets' },
         { 'wide-dialog': ['system', 'logs', 'details', 'job'].includes(state.dialog) },
       ]"
       :show-close="!state.pending"
@@ -252,7 +248,6 @@ const qrPath = computed(
         ><p class="path">{{ state.logTitle }}</p>
         <DetailsPanel
       /></template>
-      <QuickSecrets v-else-if="state.dialog === 'quick-secrets'" />
       <SystemPanel v-else-if="state.dialog === 'system'" />
       <template v-else-if="state.dialog === 'pair'"
         ><template v-if="state.pairing"

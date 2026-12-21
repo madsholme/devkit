@@ -9,6 +9,7 @@ import {
   Monitor,
   GitBranch,
   History,
+  KeyRound,
   Eye,
   RefreshCw,
   LogIn,
@@ -72,6 +73,7 @@ const pages = {
     description: 'Git checkouts, source changes and running previews.',
     icon: GitBranch,
   },
+  secrets: { title: 'Secrets', description: 'Choose a checkout to access its effective secrets.', icon: KeyRound },
   history: {
     title: 'History',
     description: 'Activity from the CLI, dashboard and automatic maintenance.',
@@ -103,7 +105,7 @@ watch(
   () => route.path,
   (path) => {
     const tab = path.split('/')[1] as Tab
-    if (tabs.includes(tab)) {
+    if (tab === 'secrets' ? webuiV2 : tabs.includes(tab)) {
       state.tab = tab
       store.set(webuiV2 ? 'v2.tab' : 'tab', tab)
       mobileOpen.value = false
@@ -162,7 +164,7 @@ const notices = computed(() => [
       state.errors.session,
       state.errors.overview,
       state.errors.resources,
-      state.errors[state.tab],
+      state.errors[state.tab === 'secrets' ? 'projects' : state.tab],
     ].filter(Boolean)
   ),
 ])

@@ -15,7 +15,7 @@ import type {
   VM,
 } from './types'
 export const tabs = ['projects', 'previews', 'containers', 'vms', 'worktrees', 'history'] as const
-export type Tab = (typeof tabs)[number]
+export type Tab = (typeof tabs)[number] | 'secrets'
 export const filters = reactive({
   projects: store.get('projects-text') || '',
   containers: '',
@@ -216,7 +216,7 @@ export function startPolling() {
   void refresh()
   void loadResources()
   const inventory = window.setInterval(() => {
-    if (viewingPrivateOutput()) void loadSession()
+    if (viewingPrivateOutput() || (state.tab === 'secrets' && !state.pending)) void loadSession()
     if (
       !document.hidden &&
       !state.dialog &&
@@ -245,7 +245,7 @@ export async function signIn(password: string) {
   try {
     await post('login', { password })
     await loadSession()
-    state.dialog = state.dialog === 'signin-secrets' && state.session.signed_in ? 'quick-secrets' : ''
+    state.dialog = ''
     await refresh()
   } catch (error) {
     state.dialogError = errorMessage(error)

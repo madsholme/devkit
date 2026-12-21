@@ -5,7 +5,7 @@ import { Input } from '@madsholme/ui/input'
 import { Button } from '@madsholme/ui/button'
 
 defineProps<{
-  resource: 'project' | 'preview' | 'container' | 'virtual machine' | 'worktree' | 'event'
+  resource: 'project' | 'preview' | 'container' | 'virtual machine' | 'worktree' | 'event' | 'checkout'
   placeholder: string
   shown: number
   total?: number
@@ -22,7 +22,8 @@ const query = defineModel<string>({ required: true })
       <Input
         :id="resource === 'virtual machine' ? 'vm-search' : `${resource}-search`"
         v-model="query"
-        :aria-label="resource === 'event' ? 'Filter history' : `Filter ${resource}s`"
+        :aria-label="resource === 'checkout' ? 'Find a checkout' : resource === 'event' ? 'Filter history' : `Filter ${resource}s`"
+        :autocomplete="resource === 'checkout' ? 'off' : undefined"
         :placeholder="placeholder"
         @keydown.esc="query = ''"
       />

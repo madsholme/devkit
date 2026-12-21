@@ -4,7 +4,8 @@
 
 The dashboard opens WebUI v2 by default. Existing `?ui=v2` links still work.
 Choose **Classic UI** in the desktop sidebar or the phone's **More** menu to open
-the same view in v1 in another tab. Bookmark classic with `?ui=v1` before the hash,
+the same view in v1 in another tab. The v2-only Secrets directory opens
+Projects in classic. Bookmark classic with `?ui=v1` before the hash,
 for example `https://devkit.<domain>/?ui=v1#/projects`. From classic, choose
 **Settings → Open WebUI v2** or the **WebUI v2** footer link.
 Both tabs use the same host, sign-in session and data. Changes you make in either
@@ -47,9 +48,11 @@ layout and last global view.
   The amber count includes local changes across all checkouts. Open a resource
   count to see the matching project section. Press `/` to focus the current search
   field or open preview search on pages without one.
-- Use **Secrets** in the sidebar or the key in the phone header to choose a
-  checkout and [find or copy a credential](secrets.md). The key beside a
-  project opens its shared secrets directly.
+- **Secrets** in the sidebar or the phone header opens `#/secrets` after
+  sign-in. Each project has a collapsible section with its matching checkout
+  count. Filter by project, checkout type or preview presence. Choose **View
+  secrets** to [find or copy a credential](secrets.md) for a checkout.
+  **Project secrets** opens the shared scope, like the key on Projects.
 - Settings includes the same SwiftDesign quick picker as PlayWarden. Choose
   **System**, **RN**, **RN Light** or **SW Light** to preview a theme while
   keeping the menu open. **All themes** includes the default v2 **Light** palette.
