@@ -156,7 +156,7 @@ func historyMetadata(e event) event {
 		valid = pinnedVaultImage.MatchString(target)
 	case "vault migrate":
 		valid = target == "dns" || target == "session" || target == "share"
-	case "gc", "prune", "sweep", "unshare --expired", "setup", "dns", "proxy up", "pair", "git-fetch", "git-sync", "git-push":
+	case "gc", "prune", "sweep", "unshare --expired", "setup", "dns", "proxy up", "proxy dns restore", "pair", "git-fetch", "git-sync", "git-push":
 		// No target argument.
 	default:
 		e.Action = "other"

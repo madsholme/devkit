@@ -108,6 +108,8 @@ func runSecretsMaintenance(ctx context.Context) {
 		_ = json.Unmarshal(b, &state)
 	}
 	state.Error = ""
+	// Covers native OpenBao unseal, late web startup and transient delivery failures.
+	_, dnsErr := restoreDNSCredentials(ctx)
 	if e = runSecretCleanup(ctx, now); e != nil {
 		state.Error = e.Error()
 	}
@@ -126,6 +128,12 @@ func runSecretsMaintenance(ctx context.Context) {
 		} else {
 			state.Error = e.Error()
 		}
+	}
+	if dnsErr != nil {
+		if state.Error != "" {
+			state.Error += " "
+		}
+		state.Error += dnsRestoreWarning
 	}
 	b, _ := json.Marshal(state)
 	_ = writePrivate(path, b)

@@ -36,10 +36,17 @@ func managedVaultClient() (*vaultClient, error) {
 	}
 	return newVaultClient(cfg.Address, strings.TrimSpace(string(token)))
 }
-func readVaultReference(ref string) (string, error) {
+func vaultReferencePath(ref string) (string, error) {
 	path, ok := strings.CutPrefix(ref, "openbao://")
 	if !ok || !validVaultPath(path) || (!strings.HasPrefix(path, "devkit/system/") && !strings.HasPrefix(path, "devkit/integrations/")) {
 		return "", fail("Invalid Devkit OpenBao reference")
+	}
+	return path, nil
+}
+func readVaultReference(ref string) (string, error) {
+	path, e := vaultReferencePath(ref)
+	if e != nil {
+		return "", e
 	}
 	c, e := managedVaultClient()
 	if e != nil {
@@ -405,6 +412,11 @@ func vaultCLI(args []string) (int, error) {
 				fmt.Fprintf(stdout, "Still sealed: %d/%d shares.\n", s.Progress, s.Threshold)
 			} else {
 				fmt.Fprintln(stdout, "OpenBao unsealed.")
+				if restored, err := restoreDNSCredentials(requestCtx); err != nil {
+					fmt.Fprintln(stdout, "Warning:", dnsRestoreWarning)
+				} else if restored {
+					fmt.Fprintln(stdout, "Restored DNS credentials for Traefik.")
+				}
 			}
 			return 0, nil
 		}

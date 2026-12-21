@@ -35,6 +35,9 @@ jobs:
       - name: Install backup encryption tools
         run: sudo apt-get update && sudo apt-get install -y age
 
+      - name: Verify guided unseal and DNS credential restoration
+        run: DEVKIT_GUIDED_SETUP_TEST=1 python3 tests/guided_setup_acceptance.py
+
       - name: Verify disposable OpenBao storage and encrypted recovery
         env:
           DEVKIT_OPENBAO_RUNTIME_TEST: '1'

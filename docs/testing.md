@@ -301,11 +301,17 @@ named local Docker Compose projects and disposable homes/config/state. It uses
 writable tmpfs under `/dev/shm` to verify runtime ownership and mode. It covers an
 uninterrupted fresh run, interruption immediately after initialization, a 3-share/
 2-share-threshold resume, ready reruns, and sealed restart/unseal without reprovisioning.
-It checks native admin login, root revocation, DNS credential persistence, hidden input,
+After a restart with the DNS file missing, the test verifies that it stays absent
+until the final share and returns on tmpfs with the expected value and mode `0600`.
+The proxy start is stubbed so it cannot supply the file.
+The runner also checks native admin login, root revocation, DNS credential persistence, hidden input,
 metadata/audit redaction, service-definition generation and both installed agent skills.
 Only synthetic credentials are used; recovery material stays in runner memory and is
 never written to a transcript. Cleanup removes the disposable containers/data and
 checks that pre-existing running containers retain their start identities.
+
+The `TestDNSRestore` Go tests cover native unseal detection, retries, concurrent
+changes, private storage checks, redaction and preservation of existing credentials.
 
 Tailscale, DNS, Cloudflare, certificate checks, proxy startup and service-manager
 commands use existing test seams. Certificate route configuration is rendered, but

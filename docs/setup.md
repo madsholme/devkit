@@ -92,8 +92,10 @@ It runs immediately and at boot, after systemd mounts `/run/user/<uid>` on tmpfs
 and before Docker and the user's service manager start. It runs as the devkit
 user with their primary group and creates `devkit-secrets` with mode `0700`.
 This prevents Docker from creating Traefik's bind source as root when it restores
-containers. The unit stores no credentials. After a reboot, [unseal OpenBao](secrets.md)
-and run `devkit proxy up` to restore DNS credentials.
+containers. The unit stores no credentials. After a reboot, run `devkit vault unseal`
+for each required share. The final unseal restores missing managed Cloudflare DNS
+files. If you unseal through OpenBao directly, `devkit-web` checks once a minute.
+See [DNS credentials after reboot](secrets.md#dns-credentials-after-reboot).
 
 For an existing host, rerun the updated `./bootstrap.sh` as the original devkit user.
 No reboot is needed. It reuses a matching unit and stops if the unit differs or
@@ -208,18 +210,21 @@ when Traefik is out of date.
 
 ## Secrets
 
-Every credential setting (`proxy.dns_env.*`, `share.token`) takes exactly one source:
+Each credential setting (`proxy.dns_env.*`, `share.token`) takes one source.
 
+- `{"openbao": "openbao://devkit/integrations/dns/CF_DNS_API_TOKEN"}` is an example
+  of a managed Cloudflare DNS reference. Guided OpenBao setup saves this reference.
 - `{"file": "~/.config/devkit/dns-token"}`: a file only you can read (`chmod 600`). This is
-  what setup writes when you type a secret.
+  what local-provider setup writes when you type a secret.
 - `{"env": "CF_DNS_API_TOKEN"}`: an environment variable, so a secret manager can inject it:
   `op run --env-file=devkit.env -- devkit proxy up` (1Password), `bws run`, `doppler run`, ...
 - `{"command": "op read op://dev/cloudflare/token"}`: a command that prints it, run each time
   it is needed (`sh -c`), so nothing is written to disk.
 
-Traefik needs the DNS credentials for as long as it renews certificates, so `devkit proxy up`
-hands them to its container through the environment of `docker compose`. They are not written
-to the proxy directory, but Docker keeps them in the container's configuration.
+For managed Cloudflare DNS, Traefik receives file paths through `_FILE` variables
+and reads the credentials from a read-only tmpfs mount. For local credentials,
+`devkit proxy up` passes the values through the Compose environment. Docker keeps
+these local values in the container configuration.
 
 ## Private routing
 

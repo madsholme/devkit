@@ -41,6 +41,15 @@ After a restart, run `devkit vault unseal` for each required share. The backend 
 
 Use the Tailscale IP for remote tailnet DNS. For direct LAN clients, add the host's stable LAN address to `proxy.listen` and configure local split DNS for the vault hostname to that LAN address. Clients on your LAN do not need Tailscale. `devkit doctor` accepts local DNS answers only when every answer matches a configured private vault listener, including a LAN split-DNS listener. It also probes the configured private listeners and exact certificate; only a client on each network can confirm its DNS/firewall path.
 
+## DNS credentials after reboot
+
+Run `devkit vault unseal` once for each required share, entering it at the hidden
+terminal prompt. When the last share unseals OpenBao, the CLI immediately restores
+missing Cloudflare DNS files for Traefik, even if the dashboard is stopped.
+If you unseal with OpenBao's native UI or CLI, the next `devkit-web` maintenance
+pass does the same work. It checks once a minute and retries failed delivery.
+Human unseal is still required.
+
 Bootstrap prepares the [private runtime directory](setup.md#private-runtime-directory)
 at `$XDG_RUNTIME_DIR/devkit-secrets` before Docker starts. Devkit delivers DNS
 credentials there on tmpfs and mounts the directory read-only for Traefik.
@@ -50,8 +59,17 @@ an older host, rerun the updated `./bootstrap.sh` as the devkit user.
 Certificate/ACME state remains in Traefik's existing protected local volume.
 A running proxy can continue serving existing certificates while the vault is sealed.
 Fresh credential delivery and issuance or renewal require an unsealed vault.
-After reboot, unseal and run `devkit proxy up` to repopulate runtime files.
-There is no persisted plaintext token cache.
+Automatic delivery requires managed OpenBao and Cloudflare DNS with integration
+references for all `proxy.dns_env` entries. Devkit reads them with its restricted
+backend identity and creates missing `dns-<KEY>` files with mode `0600`. It
+preserves existing files and leaves Traefik and public shares running as they were.
+There is no persistent plaintext cache.
+
+Successful delivery records `proxy dns restore` in `devkit history`. A delivery
+warning after unseal means the vault opened but DNS delivery needs attention.
+Check `devkit doctor`, the runtime directory and the backend identity. Use
+`devkit proxy up` for a manual retry, to apply a rotated credential or to start
+a stopped proxy. You do not need to submit the recovery shares again.
 
 ## Save and use a password
 

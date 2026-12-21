@@ -91,6 +91,7 @@ def session(binary, root, runtime, project, recovery, shares=1, threshold=1, int
                 if hidden and termios.tcgetattr(fd)[3] & termios.ECHO:
                     break
                 if marker == b'Unseal share:':
+                    assert not (Path(runtime)/'devkit-secrets/dns-CF_DNS_API_TOKEN').exists(), 'DNS delivered before final unseal share'
                     answer = recovery['keys'][unseal_index].encode()+b'\n'
                     unseal_index += 1
                 elif marker.startswith(b'Bootstrap root token'):
@@ -185,11 +186,15 @@ with tempfile.TemporaryDirectory(prefix='devkit-guided-build-') as build:
                 assert inspect_case(root, address, recovery) == backend
                 print('PASS: ready rerun preserves backend identity, admin login, DNS secret and installed skills')
                 if case == 'interrupted':
+                    # The proxy boundary is stubbed. Only unseal can deliver the file.
+                    dns_file = secrets/'dns-CF_DNS_API_TOKEN'
+                    dns_file.unlink(missing_ok=True)
                     subprocess.run(['docker', 'compose', '-p', project, '-f', str(compose), 'restart'], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     result = session(binary, root, runtime, project, recovery)
                     assert result['unseal_shares'] == 2 and result['secret_inputs'] == 2
+                    assert dns_file.read_text() == DNS and dns_file.stat().st_mode & 0o777 == 0o600
                     assert inspect_case(root, address, recovery) == backend
-                    print('PASS: sealed restart resumes with unseal only; provisioning is not repeated')
+                    print('PASS: final unseal restores private DNS credentials without reprovisioning')
             finally:
                 if compose.exists():
                     subprocess.run(['docker', 'compose', '-p', project, '-f', str(compose), 'down', '--volumes', '--remove-orphans'], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

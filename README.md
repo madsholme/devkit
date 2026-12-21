@@ -112,6 +112,9 @@ in the new folder; see
 
 On an older host, rerun `./bootstrap.sh` from the updated bundle to prepare the
 [private credentials directory](docs/setup.md#private-runtime-directory) before Docker starts at boot.
+After a reboot, run `devkit vault unseal` for each required share. Devkit
+[restores missing Cloudflare DNS credentials](docs/secrets.md#dns-credentials-after-reboot)
+automatically once OpenBao is ready.
 
 To create a private GitHub repository with the project, first follow
 [GitHub token setup](docs/secrets.md#github-token-for-project-creation): create a

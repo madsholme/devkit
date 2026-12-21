@@ -150,6 +150,11 @@ func readPrivate(path string, limit int64) ([]byte, error) {
 	return b, e
 }
 func writePrivate(path string, b []byte) error {
+	return publishPrivate(path, b, os.Rename)
+}
+
+// Use os.Link for create-only delivery, so a concurrent writer always wins.
+func publishPrivate(path string, b []byte, publish func(string, string) error) error {
 	if e := privateDir(filepath.Dir(path)); e != nil {
 		return e
 	}
@@ -171,7 +176,7 @@ func writePrivate(path string, b []byte) error {
 	if ce != nil {
 		return ce
 	}
-	if e = os.Rename(f.Name(), path); e != nil {
+	if e = publish(f.Name(), path); e != nil {
 		return e
 	}
 	d, e := os.Open(filepath.Dir(path))
