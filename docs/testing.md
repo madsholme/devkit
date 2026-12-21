@@ -230,8 +230,8 @@ continue to build directly with Go, using these checked-in assets. Do not hand-e
 ### Compare the dashboards locally
 
 After the frontend build, run `PORT=4197 node frontend/tests/fixture-server.mjs --demo`.
-Open [classic](http://127.0.0.1:4197/#/projects) and
-[WebUI v2](http://127.0.0.1:4197/?ui=v2#/projects) in separate tabs.
+Open [classic](http://127.0.0.1:4197/?ui=v1#/projects) and
+[WebUI v2](http://127.0.0.1:4197/#/projects) in separate tabs.
 This loopback-only server uses synthetic projects and read-only sample secrets.
 Use `demo-password` for the demo sign-in. Never enter real credentials.
 Stop it with Ctrl+C. The Playwright suite uses the normal fixtures without

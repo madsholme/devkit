@@ -2,10 +2,11 @@
 
 ## WebUI v2
 
-The usual dashboard URL opens classic. Choose **Settings → Open WebUI v2** or the
-**WebUI v2** footer link to open the same view in another tab. The URL puts
-`?ui=v2` before the hash, for example `https://devkit.<domain>/?ui=v2#/projects`.
-Use **Classic UI** in the sidebar or the phone's **More** menu to go back in a new tab.
+The dashboard opens WebUI v2 by default. Existing `?ui=v2` links still work.
+Choose **Classic UI** in the desktop sidebar or the phone's **More** menu to open
+the same view in v1 in another tab. Bookmark classic with `?ui=v1` before the hash,
+for example `https://devkit.<domain>/?ui=v1#/projects`. From classic, choose
+**Settings → Open WebUI v2** or the **WebUI v2** footer link.
 Both tabs use the same host, sign-in session and data. Changes you make in either
 tab affect the same resources. Each version remembers its own theme, compact
 layout and last global view.
@@ -14,6 +15,14 @@ layout and last global view.
   Worktrees, History and the system monitor. Tap the metrics on Projects to open
   the monitor. A dash means data has not arrived. The container ratio is omitted
   if inventory is missing or its total is below the host's running count.
+  **Virtual machines** appears beside Containers only while at least one VM is
+  running. It shows running guests out of the full VM inventory. Paused and
+  stopped guests count toward the total only.
+- **Containers** groups rows by project. Expand or collapse a group, filter by
+  project, or search for a branch, container or image. Each group shows how many
+  matching containers are running. **Open project** goes to that project's
+  Containers tab. Outside Compose stacks stay separate even if their names match
+  a project. Containers without a project appear under **Unassigned**.
 - Search Projects by name, path, branch or runtime. Switch between list and grid.
   The amber count includes local changes across all checkouts. Open a resource
   count to see the matching project section. Press `/` to focus the current search
@@ -27,7 +36,7 @@ layout and last global view.
 
 ## Classic dashboard
 
-https://devkit.<domain> is titled with the host's name (its hostname, or `name` in the host config)
+https://devkit.<domain>/?ui=v1 is titled with the host's name (its hostname, or `name` in the host config)
 and preview domain, and shows whether the harness (e.g. T3) and Traefik are up; the certificate
 appears there only when it expires within three weeks. The header offers sign-in, and the gear menu holds sign-out and the theme;
 the footer shows which devkit commit runs. Below is a CPU/memory/disk/containers summary bar (it
@@ -109,7 +118,7 @@ Missing projects or worktrees show a return link instead of selecting another ta
 
 The remaining global views are:
 
-- **Previews**: mode, health, branch/commit, uptime and URL. Below 768px, previews stack into compact entries with actions directly beneath their metadata, so no sideways scrolling is needed. Expanded service details stack with labels and wrap long paths and image names. Desktop keeps a bounded table with wrapping health summaries and metadata so Actions stay on screen. Click a preview name or its arrow to expand the same service information; each running row lists its private URL and, while shared, its public URL. Each address has its own link and copy button. Signed-in **Actions → Secrets** opens an overlay with that preview’s exact checkout secret context, including inherited values, without leaving the preview list. This overlay shows effective secrets with copy/reveal controls and Refresh only; scope selection, registration, adding and managing secrets remain on the normal project Secrets page; it is disabled if the checkout is missing or ambiguous. Opening the overlay never reveals secret values automatically; closing it clears revealed values and preserves the preview filters and expanded rows. A live preview shows its
+- **Previews**: mode, health, branch/commit, uptime and URL. Below 768px, previews stack into compact entries with actions directly beneath their metadata, so no sideways scrolling is needed. Expanded service details stack with labels and wrap long paths and image names. Desktop keeps a bounded table with wrapping health summaries and metadata so Actions stay on screen. Click a preview name or its arrow to expand the same service information; each running row lists its private URL and, while shared, its public URL. Each address has its own link and copy button. Signed-in **Actions → Secrets** opens an overlay with that preview’s exact checkout secret context, including inherited values, without leaving the preview list. Use the overlay to refresh, copy or reveal effective secrets. WebUI v2 also filters by name. Scope selection, registration and editing stay on the project Secrets page. The overlay is disabled if the checkout is missing or ambiguous. Opening the overlay never reveals secret values automatically; closing it clears revealed values and preserves the preview filters and expanded rows. A live preview shows its
   worktree's current commit and uncommitted changes, a review how far its worktree has
   moved on. Expand one for all its containers with ports (a routed port lists where it
   answers: paths such as `/api` as links, subdomain routes as `*.<preview>`), plus signed-in Details and Logs.
@@ -187,7 +196,7 @@ The command may have partially succeeded. No action is replayed automatically.
 
 ## Create Project
 
-On the Projects directory page, **Create Project** opens a signed-in form for a name,
+On the Projects directory page, **New project** (**Create Project** in classic) opens a signed-in form for a name,
 optional Git remote and additional agent instructions. The form shows the destination
 under the configured `projects_dir` and the preserved devkit guidance. It copies the
 complete starter template, initializes `main`, and makes one initial commit. An optional

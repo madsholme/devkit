@@ -15,7 +15,7 @@ test('inventory filters combine with search and clear independently by view', as
   })
   const count = page.locator('.inventory-results')
   const clear = page.getByRole('button', { name: 'Clear filters' })
-  await page.goto('/#/projects')
+  await page.goto('/?ui=v1#/projects')
   await select(page, 'Project filter', 'With changes')
   await expect(count).toContainText('1 of 2 projects')
   await expect(page.getByText('Linked changes')).toBeVisible()
@@ -23,7 +23,7 @@ test('inventory filters combine with search and clear independently by view', as
   await expect(page.getByText('No matching projects')).toBeVisible()
   await clear.click()
   await expect(page.locator('.project-directory-row')).toHaveCount(2)
-  await page.goto('/#/previews')
+  await page.goto('/?ui=v1#/previews')
   await select(page, 'Preview sharing', 'Public share')
   await expect(count).toContainText('1 of 2 previews')
   await expect(page.locator('.preview-name')).toHaveText('atlas-main')
@@ -31,7 +31,7 @@ test('inventory filters combine with search and clear independently by view', as
   await expect(count).toContainText('0 of 2 previews')
   await clear.click()
   await expect(page.locator('.preview-row')).toHaveCount(2)
-  await page.goto('/#/containers')
+  await page.goto('/?ui=v1#/containers')
   await select(page, 'Container ownership', 'Outside devkit')
   await select(page, 'Container status', 'Not running')
   await expect(count).toContainText('1 of 5 containers')
@@ -42,7 +42,7 @@ test('inventory filters combine with search and clear independently by view', as
 
 test('compact layout persists and phone container actions fit without scrolling sideways', async ({ page, context }) => {
   await context.addCookies([{ name: 'fixture', value: 'signed', url: 'http://127.0.0.1:4178' }])
-  await page.goto('/#/containers')
+  await page.goto('/?ui=v1#/containers')
   const row = page.locator('tbody tr').first()
   await expect(row).toBeVisible()
   const height = (await row.boundingBox())!.height

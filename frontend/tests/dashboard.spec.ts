@@ -10,7 +10,7 @@ test('six views, filters, details, safe anonymous controls and legacy hash links
 }) => {
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(e.message))
-  await page.goto('/#projects')
+  await page.goto('/?ui=v1#projects')
   await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Fetch origin' })).toHaveCount(0)
   await page.getByLabel('Filter projects').fill('beacon')
@@ -52,7 +52,7 @@ test('six views, filters, details, safe anonymous controls and legacy hash links
 })
 test('diagnostics require a password and an active session without replaying expired reads', async ({ page, context }) => {
   await page.route('**/api/session', route => route.fulfill({ json: { signed_in: false, password_set: false } }))
-  await page.goto('/#/containers')
+  await page.goto('/?ui=v1#/containers')
   await expect(page.getByText('Set a dashboard password to enable details and logs.').first()).toBeVisible()
   await expect(page.getByRole('button', { name: /^(Details|Logs)$/ })).toHaveCount(0)
   await page.unroute('**/api/session')
@@ -86,7 +86,7 @@ test('sign-in, cancel/confirm exact container and VM targets, preview destroy an
   page.on('request', (req) => {
     if (req.url().endsWith('/api/action')) actions.push(req.postDataJSON())
   })
-  await page.goto('/#/containers')
+  await page.goto('/?ui=v1#/containers')
   await expect(
     page.locator('.site-header').getByRole('link', { name: 'Projects (2)', exact: true })
   ).toBeVisible()
@@ -170,7 +170,7 @@ test('sign-in, cancel/confirm exact container and VM targets, preview destroy an
 test('log follow stops on close, pairing clears, system uses full sampling only while open', async ({
   page,
 }) => {
-  await page.goto('/#/containers')
+  await page.goto('/?ui=v1#/containers')
   const full = page.waitForRequest((r) => r.url().includes('/api/resources?full=1'))
   await page.getByRole('button', { name: 'Open system monitor' }).click()
   await full
@@ -200,7 +200,7 @@ test('log follow stops on close, pairing clears, system uses full sampling only 
 test('independent failure retains data and expired actions require fresh sign-in without replay', async ({
   page,
 }) => {
-  await page.goto('/#/projects')
+  await page.goto('/?ui=v1#/projects')
   await expect(page.getByRole('link', { name: 'atlas', exact: true })).toBeVisible()
   await page.route('**/api/overview?fresh=1*', (route) =>
     route.fulfill({ status: 503, body: 'Docker unavailable' })
@@ -226,7 +226,7 @@ test('desktop/mobile themes and navigation render without horizontal page overfl
   page,
 }) => {
   await page.addInitScript(() => localStorage.setItem('devkit.swift-theme', 'rn-light'))
-  await page.goto('/#/projects')
+  await page.goto('/?ui=v1#/projects')
   await expect(page.getByRole('link', { name: 'atlas', exact: true })).toBeVisible()
   await page.screenshot({ path: '/tmp/devkit-swift-desktop-light.png', fullPage: true })
   await page.getByRole('button', { name: 'Settings', exact: true }).click()
@@ -248,7 +248,7 @@ test('create project preserves instructions, rejects duplicates, cancels and ref
 }) => {
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(error.message))
-  await page.goto('/#/projects')
+  await page.goto('/?ui=v1#/projects')
   await page.getByRole('button', { name: 'Create Project', exact: true }).click()
   await expect(page.getByLabel('Dashboard password')).toBeVisible()
   await page.getByRole('button', { name: 'Cancel', exact: true }).click()
@@ -321,7 +321,7 @@ test('create project preserves instructions, rejects duplicates, cancels and ref
 test('create GitHub repository defaults private and only pushes when selected', async ({ page }) => {
  const errors: string[] = []
  page.on('pageerror', e => errors.push(e.message))
- await page.goto('/#projects')
+ await page.goto('/?ui=v1#projects')
  await signIn(page)
  const actions: Record<string, unknown>[] = []
  await page.route('**/api/action', async route => {
@@ -358,7 +358,7 @@ test('create GitHub repository defaults private and only pushes when selected', 
 })
 
 test('job gaps discard disconnected output and retain the terminal error', async ({ page }) => {
-  await page.goto('/#/projects')
+  await page.goto('/?ui=v1#/projects')
   await page.getByRole('link', { name: 'atlas', exact: true }).click()
   await signIn(page)
   const polls: string[] = []
@@ -377,7 +377,7 @@ test('job gaps discard disconnected output and retain the terminal error', async
 })
 
 test('follow shows truncation and stream end, reload reports a failed snapshot', async ({ page }) => {
-  await page.goto('/#/previews')
+  await page.goto('/?ui=v1#/previews')
   await signIn(page)
   await page.getByRole('button', { name: 'Logs', exact: true }).first().click()
   await expect(page.locator('.log-output')).toContainText('application connected')
@@ -403,7 +403,7 @@ test('manual refresh bypasses cached inventory, normal page loads keep default r
     if (/^\/api\/(overview|containers|projects|vms)$/.test(url.pathname))
       paths.push(url.pathname + url.search)
   })
-  await page.goto('/#/projects')
+  await page.goto('/?ui=v1#/projects')
   const refresh = page.getByRole('button', { name: 'Refresh', exact: true })
   await expect(refresh).toBeEnabled()
   const endpoints = ['/api/containers', '/api/overview', '/api/projects', '/api/vms']

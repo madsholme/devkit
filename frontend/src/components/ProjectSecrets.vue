@@ -217,8 +217,8 @@ onDeactivated(reset); onBeforeUnmount(reset)
       </template>
       <p v-if="error" role="alert">{{ error }}</p><p v-if="message" role="status">{{ message }}</p>
       <div v-if="webuiV2" class="secret-search">
-        <Input v-model="nameFilter" aria-label="Filter secret names" placeholder="Find a secret by name"
-          autocomplete="off" spellcheck="false" @keydown.esc.stop="nameFilter = ''" />
+        <Input v-model="nameFilter" type="search" aria-label="Filter secret names" placeholder="Find a secret by name"
+          autocomplete="off" spellcheck="false" @keydown.esc="nameFilter = ''" />
         <Button v-if="!quickAccess" :aria-expanded="editing" @click="toggleEditor">
           {{ editing ? 'Close editor' : 'Add or update' }}
         </Button>

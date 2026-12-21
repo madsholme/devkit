@@ -106,13 +106,13 @@ devkit setup                        # guided OpenBao initialization, credentials
 Then open `https://devkit.<your domain>` from a device on your tailnet, and set a dashboard
 password with `devkit web password` for actions, container details and logs. For a first project, configure
 `projects_dir` and your global Git name/email, then run
-`devkit project create my-app` (or use **Projects → Create Project**) and run `devkit live`
+`devkit project create my-app` (or use **Projects → New project**) and run `devkit live`
 in the new folder; see
 [Project recipe](docs/projects.md) for your own apps and [Host setup](docs/setup.md) for details.
 
-To compare dashboards, choose **Settings → Open WebUI v2** or visit
-`https://devkit.<your domain>/?ui=v2`. [WebUI v2](docs/dashboard.md#webui-v2)
-opens alongside the classic dashboard with phone navigation and quick access to project secrets.
+[WebUI v2](docs/dashboard.md#webui-v2) opens by default with phone navigation
+and quick access to project secrets. To compare it with v1, choose **Classic UI**
+in the sidebar or under **More** on phones, or visit `https://devkit.<your domain>/?ui=v1`.
 
 On an older host, rerun `./bootstrap.sh` from the updated bundle to prepare the
 [private credentials directory](docs/setup.md#private-runtime-directory) before Docker starts at boot.

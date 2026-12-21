@@ -9,7 +9,7 @@ export default defineConfig({
     uiDependencies(),
     tailwindcss(),
     vue(),
-    themeBoot({ storageKey: 'devkit.swift-theme' }),
+    themeBoot({ storageKey: 'devkit.v2.theme', fallbackTheme: 'light' }),
   ],
   build: { outDir: '../web/dist', emptyOutDir: true },
   // Same-origin API forwarding for local development; the production binary serves both.

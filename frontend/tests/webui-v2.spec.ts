@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test'
 test('classic and WebUI v2 can show the same checkout in separate tabs', async ({ page }) => {
   const hash = '#/projects/' + encodeURIComponent('/home/demo/Work/atlas') + '/worktrees?tree=' +
     encodeURIComponent('/home/demo/Work/atlas-review') + '&resource=containers'
-  await page.goto('/' + hash)
+  await page.goto('/?ui=v1' + hash)
   const link = page.getByRole('link', { name: 'WebUI v2' })
   await expect(link).toBeVisible()
   const popup = page.waitForEvent('popup')
@@ -11,7 +11,7 @@ test('classic and WebUI v2 can show the same checkout in separate tabs', async (
   const v2 = await popup
   await expect(v2).toHaveTitle(/WebUI v2/)
   await expect(v2.getByText('atlas-search-web', { exact: true })).toBeVisible()
-  await expect(v2.getByRole('link', { name: 'Classic UI' })).toHaveAttribute('href', '/' + hash)
+  await expect(v2.getByRole('link', { name: 'Classic UI' })).toHaveAttribute('href', '/?ui=v1' + hash)
   await expect(page.locator('.site-header')).toBeVisible()
   await v2.reload()
   await expect(v2.getByText('atlas-search-web', { exact: true })).toBeVisible()
@@ -63,7 +63,7 @@ test('phone navigation reaches all inventories and settings', async ({ page }) =
 })
 
 test('PlayWarden picker previews themes without changing classic', async ({ page }) => {
-  await page.goto('/#/projects')
+  await page.goto('/?ui=v1#/projects')
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'rn')
   await page.goto('/?ui=v2#/projects')
   await page.getByRole('button', { name: 'Settings' }).click()
@@ -73,7 +73,7 @@ test('PlayWarden picker previews themes without changing classic', async ({ page
   await expect(picker).toBeVisible()
   await page.reload()
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'rn-light')
-  await page.goto('/#/projects')
+  await page.goto('/?ui=v1#/projects')
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'rn')
 })
 
@@ -131,4 +131,60 @@ test('project keys lead directly to scoped secrets and a collapsible editor', as
   await panel.getByRole('button', { name: 'Close editor' }).click()
   await panel.getByRole('button', { name: 'Add or update' }).click()
   await expect(panel.getByLabel('Value', { exact: true })).toHaveValue('')
+})
+
+test('Projects only shows the host VM summary while guests are running', async ({ page }) => {
+  let states = ['running', 'paused', 'running', 'stopped']
+  await page.route('**/api/vms*', route => route.fulfill({ json: {
+    warnings: [], vms: states.map((state, index) => ({ id: String(index), state, name: 'guest-' + index })),
+  } }))
+  await page.goto('/?ui=v2#/projects')
+  const summary = page.getByRole('button', { name: 'Open system monitor' })
+  const vm = summary.locator(':scope > span').filter({ hasText: 'Virtual machines' })
+  await expect(vm).toContainText('2 / 4')
+  await page.getByLabel('Filter projects').fill('beacon')
+  await expect(vm).toContainText('2 / 4')
+  for (const width of [970, 390, 320]) {
+    await page.setViewportSize({ width, height: 800 })
+    await expect(vm).toBeVisible()
+    expect(await summary.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  }
+  states = ['paused', 'stopped']
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect(vm).toHaveCount(0)
+  await expect(summary.locator(':scope > span')).toHaveCount(4)
+  states = ['running']
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect(vm).toContainText('1 / 1')
+})
+
+test('v2 groups containers by project without joining unrelated Compose stacks', async ({ page }) => {
+  await page.route('**/api/containers*', async route => {
+    const payload = await (await route.fetch()).json()
+    payload.containers.push({ ...payload.containers[3], project: 'atlas', id: 'f'.repeat(64), name: 'other-cache' })
+    await route.fulfill({ json: payload })
+  })
+  await page.goto('/?ui=v2#/containers')
+  const atlas = page.getByRole('region', { name: 'atlas', exact: true })
+  await expect(atlas.getByRole('link', { name: 'Open atlas containers' })).toBeVisible()
+  await expect(atlas).toContainText('3 of 3 running')
+  await expect(atlas).toContainText('feature/search')
+  await expect(atlas).not.toContainText('other-cache')
+  await expect(page.getByRole('region', { name: 'Compose · atlas' })).toContainText('other-cache')
+  await expect(page.getByRole('region', { name: 'Unassigned' })).toContainText('standalone-worker')
+  await atlas.getByRole('button', { name: /atlas/ }).click()
+  await expect(atlas.getByText('atlas-web', { exact: true })).toBeHidden()
+  await page.getByLabel('Filter containers').fill('feature/search')
+  await expect(atlas).toContainText('1 of 1 running')
+  await expect(atlas.getByText('atlas-search-web')).toBeVisible()
+  await expect(page.getByText('standalone-worker')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Clear filters' }).click()
+  await page.setViewportSize({ width: 360, height: 760 })
+  await page.getByRole('combobox', { name: 'Container project' }).click()
+  await page.getByRole('option', { name: 'atlas', exact: true }).click()
+  await expect(page.getByText('other-cache')).toHaveCount(0)
+  await expect(atlas.getByText('atlas-db')).toBeVisible()
+  await expect(page.getByRole('status').filter({ hasText: '3 of 6 containers' })).toBeVisible()
+  await atlas.getByRole('link', { name: 'Open atlas containers' }).click()
+  await expect(page).toHaveURL(/#\/projects\/.+\/containers/)
 })

@@ -39,7 +39,7 @@ Discovery supports up to 128 direct, non-hidden folders, including folders witho
 a recipe. Devkit checks the limit while reserving the new folder so concurrent
 creations cannot take the same remaining slot. Files and symlinks do not count.
 Configure `git config --global user.name` and `git config --global user.email` for the
-host account running devkit. Then use **Projects → Create Project** after signing in,
+host account running devkit. Then use **Projects → New project** (**Create Project** in classic) after signing in,
 or run from any directory:
 
 ```sh

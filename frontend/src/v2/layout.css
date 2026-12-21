@@ -137,6 +137,7 @@ html.webui-v2:not([data-theme]):not(.dark) {
   font-variant-numeric: tabular-nums;
 }
 .v2-summary:hover { border-color: var(--primary); }
+.v2-summary.has-vms { grid-template-columns: repeat(5, minmax(0,1fr)); }
 .v2-summary > span { display: flex; flex-direction: column; padding: 0 clamp(14px,1.5vw,26px); gap: 9px; }
 .v2-summary > span + span { border-left: var(--panel); }
 .v2-summary > span > span { display: flex; gap: 8px; align-items: center; color: var(--muted-foreground); font-weight: 500; }
@@ -185,7 +186,15 @@ html.webui-v2:not([data-theme]):not(.dark) {
   .v2-top .host-identity strong { font-size: 13px; }
   .v2-top .host-services:not(:empty) { padding: 0; border: 0; gap: 10px; }
   .v2-top .host-identity, .v2-top .service-link { font-size: 12px; gap: 6px; }
-  .v2-summary > span:last-child > span { text-transform: capitalize; }
+}
+@media (min-width: 768px) and (max-width: 1280px) {
+  .v2-summary.has-vms > span { padding-inline: 10px; }
+  .v2-summary.has-vms > span > span { gap: 5px; font-size: 13px; }
+  .v2-summary.has-vms .runtime-count svg { width: 40px; margin-right: 1px; }
+  .v2-summary.has-vms strong { font-size: 17px; }
+}
+@media (min-width: 768px) and (max-width: 839px) {
+  .v2-summary.has-vms > span > span svg { display: none; }
 }
 @media (max-width: 767px) {
   .webui-v2 { --gutter: 14px; }
@@ -205,6 +214,13 @@ html.webui-v2:not([data-theme]):not(.dark) {
   .runtime-count { flex-direction: column; gap: 5px; }
   .runtime-count svg { order: 2; width: 22px; margin: 0; }
   .runtime-count small { display: none; }
+  .v2-summary.has-vms { grid-template-columns: repeat(6,minmax(0,1fr)); row-gap: 12px; }
+  .v2-summary.has-vms > span { grid-column: span 2; }
+  .v2-summary.has-vms .runtime { grid-column: span 3; }
+  .v2-summary.has-vms > span:not(.runtime) + .runtime { border-left: none; }
+  .v2-summary.has-vms .runtime-count { flex-direction: row; }
+  .v2-summary.has-vms .runtime-count small { display: inline; font-size: .85em; }
+  .v2-summary.has-vms .runtime-count svg { order: 0; }
   .webui-v2 .workspace-toolbar :is(input,button), .webui-v2 .project-section-nav a { min-height: 44px; }
   .webui-v2 .workspace-toolbar .search-field { flex-basis: 100%; min-width: 0; }
   .webui-v2 .workspace-toolbar { padding: 12px; }

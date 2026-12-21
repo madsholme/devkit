@@ -55,14 +55,14 @@ function secrets() {
           </DropdownMenuItem>
           <DropdownMenuItem @select="openDialog('system')"><Activity />System monitor</DropdownMenuItem>
           <DropdownMenuItem as-child>
-            <a :href="'/#' + route.fullPath" target="_blank" rel="noopener"><ExternalLink />Classic UI</a>
+            <a :href="'/?ui=v1#' + route.fullPath" target="_blank" rel="noopener"><ExternalLink />Classic UI</a>
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
     </nav>
     <div class="v2-tools">
       <button @click="openDialog('system')"><Activity />System monitor</button>
-      <a :href="'/#' + route.fullPath" target="_blank" rel="noopener"><ExternalLink />Classic UI</a>
+      <a :href="'/?ui=v1#' + route.fullPath" target="_blank" rel="noopener"><ExternalLink />Classic UI</a>
       <SettingsMenu v-model="compact" />
     </div>
   </aside>

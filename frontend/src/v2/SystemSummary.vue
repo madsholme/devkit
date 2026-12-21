@@ -1,12 +1,23 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Box, Cpu, HardDrive, MemoryStick } from 'lucide-vue-next'
+import { Box, Cpu, HardDrive, MemoryStick, Monitor } from 'lucide-vue-next'
 import { currentSample as sample, state, openDialog } from '../dashboard'
 import { bytes, percent } from '../format'
 
 const history = computed(() => state.resources?.history || [])
-const running = computed(() => state.overview?.host.running_containers)
-const total = computed(() => state.containers?.containers.length)
+const runtimes = computed(() => {
+  const vms = state.vms?.vms ?? []
+  const runningVMs = vms.filter(vm => vm.state === 'running').length
+  const containers = {
+    label: 'Containers', icon: Box, color: '#2887ff',
+    running: state.overview?.host.running_containers, total: state.containers?.containers.length,
+  }
+  if (!runningVMs) return [containers]
+  return [containers, {
+    label: 'Virtual machines', icon: Monitor, color: '#9063eb',
+    running: runningVMs, total: vms.length,
+  }]
+})
 function storage(value: number) {
   return value >= 2 ** 40 ? (value / 2 ** 40).toFixed(1) + ' TiB' : bytes(value)
 }
@@ -28,7 +39,9 @@ function points(values: number[]) {
 </script>
 
 <template>
-  <button class="v2-summary" aria-haspopup="dialog" aria-label="Open system monitor"
+  <button class="v2-summary" :class="{ 'has-vms': runtimes.length > 1 }"
+    aria-haspopup="dialog" aria-label="Open system monitor"
+    :aria-description="runtimes.map(r => r.label + ' running: ' + (r.running ?? 'unknown')).join(', ')"
     @click="openDialog('system')">
     <span v-for="chart in charts" :key="chart.id" :class="chart.id">
       <span><component :is="chart.icon" />{{ chart.label }}</span>
@@ -51,12 +64,13 @@ function points(values: number[]) {
       <strong v-else>—</strong>
       <span v-if="disk != null" class="disk-bar" :style="{ '--used': disk + '%' }" />
     </span>
-    <span>
-      <span><Box /><span class="wide-only">Running</span> containers</span>
+    <span v-for="{ label, icon, color, running, total } in runtimes" :key="label"
+      class="runtime" :title="label + ' running: ' + (running ?? '—')">
+      <span><component :is="icon" />{{ label }}</span>
       <strong class="runtime-count">
         <svg v-if="running != null && total && total >= running" viewBox="0 0 40 40" aria-hidden="true">
           <circle cx="20" cy="20" r="17" stroke="var(--border)" />
-          <circle cx="20" cy="20" r="17" pathLength="100" stroke="#2887ff"
+          <circle cx="20" cy="20" r="17" pathLength="100" :stroke="color"
             :stroke-dasharray="percent(running, total) + ' 100'" transform="rotate(-90 20 20)" />
         </svg>
         {{ running ?? '—' }}<small v-if="total != null && (running ?? 0) <= total"> / {{ total }}</small>

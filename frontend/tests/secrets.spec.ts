@@ -17,7 +17,7 @@ test('save metadata, reveal explicitly and clear when leaving the secret context
     }
     await route.fulfill({ json: result })
   })
-  const project = '/#/projects/' + encodeURIComponent('/home/demo/Work/atlas')
+  const project = '/?ui=v1#/projects/' + encodeURIComponent('/home/demo/Work/atlas')
   await page.goto(project + '/secrets')
   const panel = page.getByRole('region', { name: 'Project secrets' })
   await panel.getByLabel('Name', { exact: true }).fill('PASSWORD')
@@ -67,7 +67,7 @@ test('project tabs show document and private secret totals and update after savi
       counts: { p: saved ? 2 : 1, b: 2, w: 3 }, records: [],
     } })
   })
-  await page.goto('/#/projects/' + encodeURIComponent('/home/demo/Work/atlas') + '/overview')
+  await page.goto('/?ui=v1#/projects/' + encodeURIComponent('/home/demo/Work/atlas') + '/overview')
   const nav = page.getByRole('navigation', { name: 'Project sections' })
   await expect(nav.getByRole('link', { name: 'Secrets 6', exact: true })).toBeVisible()
   await expect(nav.getByRole('link', { name: 'Documents 2', exact: true })).toBeVisible()
@@ -91,7 +91,7 @@ test('paired logins keep fields together and copy each without revealing the oth
     const record = { name: 'dev-admin', type: 'login', resource: 'w', scope: 'worktree', effective: true, inherited: false, deleted: false, version: 1, updated: '2026-11-09T00:00:00Z' }
     await route.fulfill({ json: { context: { project: 'p', branch: 'b', worktree: 'w', root: q.root }, counts: { p: 0, w: login ? 1 : 0 }, resources: [{ id: 'b', kind: 'branch', name: 'main', state: 'active' }], records: login ? [record] : [], ...(q.operation === 'get' ? { value: login?.[q.field] } : {}) } })
   })
-  await page.goto('/#/projects/' + encodeURIComponent('/home/demo/Work/atlas') + '/secrets')
+  await page.goto('/?ui=v1#/projects/' + encodeURIComponent('/home/demo/Work/atlas') + '/secrets')
   const panel = page.getByRole('region', { name: 'Project secrets' })
   await panel.getByLabel('Scope', { exact: true }).selectOption('worktree')
   await panel.getByLabel('Entry type', { exact: true }).selectOption('login')
@@ -139,7 +139,7 @@ test('history opens as a metadata modal and ignores results after dismissal or s
       } } } : {}),
     } })
   })
-  await page.goto('/#/projects/' + encodeURIComponent('/home/demo/Work/atlas') + '/secrets')
+  await page.goto('/?ui=v1#/projects/' + encodeURIComponent('/home/demo/Work/atlas') + '/secrets')
   const panel = page.getByRole('region', { name: 'Project secrets' })
   await panel.getByLabel('Scope', { exact: true }).selectOption('worktree')
   await expect(panel.getByLabel('Worktree', { exact: true })).toBeVisible()
@@ -187,7 +187,7 @@ for (const operation of ['cleanup-retire', 'cleanup-config']) {
       const q = request.postDataJSON()
       if (q.operation === operation && (project || q.cleanup)) submissions.push(q)
     })
-    await page.goto(project ? '/#/projects/' + encodeURIComponent('/home/demo/Work/atlas') + '/secrets' : '/#/settings/secrets')
+    await page.goto(project ? '/?ui=v1#/projects/' + encodeURIComponent('/home/demo/Work/atlas') + '/secrets' : '/?ui=v1#/settings/secrets')
     if (project) {
       await page.getByRole('button', { name: 'Register this checkout' }).click()
     } else {
@@ -229,7 +229,7 @@ test('a project review can be dismissed and does not follow a scope change', asy
     { name: 'fixture', value: 'signed', url: baseURL! },
     { name: 'secretGeneration', value: '1', url: baseURL! },
   ])
-  await page.goto('/#/projects/' + encodeURIComponent('/home/demo/Work/atlas') + '/secrets')
+  await page.goto('/?ui=v1#/projects/' + encodeURIComponent('/home/demo/Work/atlas') + '/secrets')
   const preview = page.getByRole('button', { name: 'Preview retiring this secret scope' })
   const dialog = page.getByRole('dialog', { name: 'Confirm secret change' })
   await preview.click()
@@ -261,7 +261,7 @@ for (const operation of ['delete', 'restore']) {
         records: q.scope === 'branch' ? [{ ...row, name: 'TOKEN' }, { ...row, name: 'OTHER' }] : [],
       } })
     })
-    await page.goto('/#/projects/' + encodeURIComponent('/home/demo/Work/atlas') + '/secrets')
+    await page.goto('/?ui=v1#/projects/' + encodeURIComponent('/home/demo/Work/atlas') + '/secrets')
     const panel = page.getByRole('region', { name: 'Project secrets' })
     await panel.getByLabel('Scope', { exact: true }).selectOption('branch')
     const label = operation === 'delete' ? 'Delete' : 'Restore'
@@ -305,7 +305,7 @@ test('failed owner checks leave branch selection available and retirement disabl
       resources, records: [{ name: 'WRONG_OWNER', resource: 'other', scope: 'branch', inherited: false }],
     } })
   })
-  await page.goto('/#/projects/' + encodeURIComponent('/home/demo/Work/atlas') + '/secrets')
+  await page.goto('/?ui=v1#/projects/' + encodeURIComponent('/home/demo/Work/atlas') + '/secrets')
   const panel = page.getByRole('region', { name: 'Project secrets' })
   await panel.getByLabel('Scope', { exact: true }).selectOption('branch')
   const branch = panel.getByLabel('Branch', { exact: true })
@@ -329,7 +329,7 @@ test('failed owner checks leave branch selection available and retirement disabl
 
 test('settings offers restore only on the retirement owner', async ({ page, context, baseURL }) => {
   await context.addCookies([{ name: 'fixture', value: 'signed', url: baseURL! }, { name: 'secretGeneration', value: '3', url: baseURL! }])
-  await page.goto('/#/settings/secrets')
+  await page.goto('/?ui=v1#/settings/secrets')
   const rows = page.getByRole('listitem')
   await expect(rows.filter({ hasText: 'project · atlas' }).getByRole('button', { name: 'Preview restore' })).toBeVisible()
   const child = rows.filter({ hasText: 'worktree · feature' })
@@ -364,7 +364,7 @@ for (const [label, operation] of [
         records: q.scope === 'branch' ? [row] : [],
       } })
     })
-    await page.goto('/#/projects/' + encodeURIComponent('/home/demo/Work/atlas') + '/secrets')
+    await page.goto('/?ui=v1#/projects/' + encodeURIComponent('/home/demo/Work/atlas') + '/secrets')
     const panel = page.getByRole('region', { name: 'Project secrets' })
     await panel.getByLabel('Scope', { exact: true }).selectOption('branch')
     await expect(panel.getByRole('cell', { name: 'TOKEN', exact: true })).toBeVisible()
